@@ -14,9 +14,10 @@ Before starting any environment, copy the example env file and fill in your valu
 cp .env.example .env
 ```
 
-At minimum set `SECRET_KEY` (required for authentication) and the Postgres/admin
-passwords before running the stack.  All other variables default to sensible
-development values.
+When `AUTHORIZATION=1`, set a unique `SECRET_KEY` (e.g. `openssl rand -hex 32`)
+and Postgres/admin passwords before running the stack. `.env.example` leaves
+`SECRET_KEY` empty on purpose. Other variables default to sensible development
+values.
 
 ## Start DEV environment
 

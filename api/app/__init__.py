@@ -36,11 +36,24 @@ REDIS = int(os.getenv("REDIS", "0"), 0)
 EPSG = int(os.getenv("EPSG", 4326))
 ST_AGGREGATE = os.getenv("ST_AGGREGATE", "CONVEX_HULL")
 AUTHORIZATION = int(os.getenv("AUTHORIZATION", 0))
-SECRET_KEY = os.getenv("SECRET_KEY")
+SECRET_KEY = os.getenv("SECRET_KEY") or None
 ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 5))
 ANONYMOUS_VIEWER = int(os.getenv("ANONYMOUS_VIEWER", 0))
 NETWORK = int(os.getenv("NETWORK", 0))
 
-if AUTHORIZATION and SECRET_KEY is None:
-    raise ValueError("SECRET_KEY must be set when AUTHORIZATION is enabled")
+_INSECURE_SECRET_KEYS = frozenset(
+    {
+        # FastAPI JWT tutorial default; previously shipped in .env.example
+        "09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7",
+    }
+)
+
+if AUTHORIZATION:
+    if SECRET_KEY is None:
+        raise ValueError("SECRET_KEY must be set when AUTHORIZATION is enabled")
+    if SECRET_KEY in _INSECURE_SECRET_KEYS:
+        raise ValueError(
+            "SECRET_KEY is a known public default; generate a unique key "
+            "(e.g. openssl rand -hex 32) before enabling AUTHORIZATION"
+        )
