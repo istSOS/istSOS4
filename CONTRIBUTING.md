@@ -38,10 +38,11 @@ If you have questions, feel free to open an issue or reach out on the
    cp .env.example .env
    ```
 
-   At minimum, set `SECRET_KEY` before running the stack:
+   When `AUTHORIZATION=1`, generate and set a unique `SECRET_KEY` before running
+   the stack (`.env.example` ships it empty):
 
    ```sh
-   SECRET_KEY=your_generated_secret_key
+   openssl rand -hex 32   # paste the output into SECRET_KEY in .env
    ```
 
 4. Start the development environment:

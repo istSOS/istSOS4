@@ -74,7 +74,7 @@ services:
       REDIS: 1
       EPSG: 4326
       AUTHORIZATION: 1
-      SECRET_KEY: 09d25e094faa6ca2556c818166b7a9563b93f7099f6f0f4caa6cf63b88e8d3e7
+      SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY, e.g. openssl rand -hex 32}
       ACCESS_TOKEN_EXPIRE_MINUTES: 240
       ALGORITHM: HS256
       ANONYMOUS_VIEWER: 0
@@ -86,6 +86,12 @@ services:
   redis:
     image: redis:7.4.0-alpine3.20
     restart: always
+```
+
+When `AUTHORIZATION` is enabled, set a unique signing key before starting the stack:
+
+```sh
+export SECRET_KEY="$(openssl rand -hex 32)"
 ```
 
 To start the services, run:
