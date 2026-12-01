@@ -101,6 +101,12 @@ All intervals are calculated from the source observations. One row per Datastrea
 and bucket (primary key `datastream_id, bucket_start`), written with an upsert.
 Read through `GET /Datastreams(id)/Aggregates?$func=...&$interval=...`.
 
+A `sampled` Datastream skips the intervals not longer than its
+`samplingFrequency`, since each bucket would hold at most one value: a 10-minute
+series starts at `PT1H`, an hourly series at `P1D`, while 1- or 5-minute series
+get every interval. Months and years are always calculated, and `event` series
+keep every interval. The API answers 400 for a skipped interval.
+
 - **`bucket_start`**, **`bucket_end`**: bounds of the bucket.
 - **`evaluated_until`**: instant up to which the bucket was evaluated; lower than
   `bucket_end` while the bucket is still being filled (`open` in the API).
