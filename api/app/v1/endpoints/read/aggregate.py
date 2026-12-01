@@ -39,6 +39,8 @@ from app.v1.endpoints.aggregation_functions import (
     MAX_ID,
     base_url,
     ensure_configuration_available,
+    parse_sampling_frequency,
+    skipped_interval,
 )
 from app.v1.endpoints.exceptions import BadRequest, NotFound
 from app.v1.endpoints.functions import set_role
@@ -289,6 +291,7 @@ def parse_request(params, label="right"):
         else []
     )
     return {
+        "interval": interval,
         "table": INTERVALS[interval],
         "function": function,
         "integer_result": function == "count",
@@ -412,6 +415,22 @@ def page_sql(query, item, table, where):
         """
 
 
+def check_interval(datastream_id, configuration, interval):
+    """400 when the service does not aggregate interval for this Datastream."""
+    properties = configuration["properties"]
+    if isinstance(properties, str):
+        properties = json.loads(properties)
+    frequency = (properties or {}).get("samplingFrequency")
+    if skipped_interval(
+        configuration["mode"], parse_sampling_frequency(frequency), interval
+    ):
+        raise BadRequest(
+            f"Datastream {datastream_id} has samplingFrequency {frequency}: "
+            f"it is not aggregated on {interval} (each bucket would hold at "
+            "most one value). Read its Observations or use a longer $interval."
+        )
+
+
 @v1.get(
     "/Datastreams({datastream_id})/Aggregates",
     summary="Get aggregated values of a Datastream",
@@ -424,7 +443,9 @@ def page_sql(query, item, table, where):
         "offset of the configuration. Supports $filter (phenomenonTime, resultTime, "
         "result, resultQuality), $orderby, $top, $skip, $count, $select. A bucket "
         "that does not meet the constraints is -999.9 (an event bucket without events "
-        "is 0); parameters.open marks buckets still being filled."
+        "is 0); parameters.open marks buckets still being filled. A sampled "
+        "Datastream is not aggregated on intervals not longer than its "
+        "samplingFrequency (400)."
     ),
 )
 async def get_datastream_aggregates(
@@ -444,8 +465,10 @@ async def get_datastream_aggregates(
         # The configuration is reserved to the administrator: read before switching role.
         await ensure_configuration_available(connection)
         configuration = await connection.fetchrow(
-            "SELECT label, utc_offset_minutes FROM aggregation.datastream_configuration "
-            "WHERE datastream_id=$1;",
+            "SELECT c.label, c.utc_offset_minutes, c.mode, d.properties "
+            "FROM aggregation.datastream_configuration c "
+            'LEFT JOIN sensorthings."Datastream" d ON d.id = c.datastream_id '
+            "WHERE c.datastream_id=$1;",
             datastream_id,
         )
         if current_user is not None:
@@ -462,6 +485,7 @@ async def get_datastream_aggregates(
             raise NotFound(
                 f"No aggregation configured for Datastream {datastream_id}."
             )
+        check_interval(datastream_id, configuration, query["interval"])
         label = configuration["label"]
         offset_minutes = configuration["utc_offset_minutes"]
         if label != "right":

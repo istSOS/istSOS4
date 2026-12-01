@@ -200,6 +200,31 @@ def parse_sampling_frequency(value):
     return step if step > timedelta(0) else None
 
 
+# Length of the fixed intervals. Months and years are always aggregated.
+FIXED_INTERVALS = {
+    "PT10M": timedelta(minutes=10),
+    "PT1H": timedelta(hours=1),
+    "P1D": timedelta(days=1),
+    "P7D": timedelta(days=7),
+}
+
+
+def skipped_interval(mode, sampling_step, interval):
+    """True when the service does not aggregate interval for the Datastream.
+
+    A sampled series skips the intervals not longer than its samplingFrequency
+    (a 10-minute series starts at 1 hour): each bucket would hold at most one
+    value, the same as the Observations. Event series keep every interval.
+    Same rule as intervals_for in the aggregation service.
+    """
+    return (
+        mode == "sampled"
+        and sampling_step is not None
+        and interval in FIXED_INTERVALS
+        and FIXED_INTERVALS[interval] <= sampling_step
+    )
+
+
 def constraint_count(properties):
     """Number of quality checks in properties.constraints (it may be a JSON string)."""
     constraints = (properties or {}).get("constraints")
