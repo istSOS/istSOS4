@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from service.buckets import Bucket
+from service.buckets import INTERVALS, Bucket
 from service.planning import (
     Plan,
     PlanConfig,
@@ -81,6 +81,35 @@ def test_first_run_takes_the_buckets_holding_observations():
     assert starts(plan, "P1M") == [at(0, day=1)]
     assert starts(plan, "P1Y") == [at(0, day=1, month=1)]
     assert plan.until == at(12, day=27)
+
+
+def test_skipped_intervals_are_not_planned():
+    """A 10-minute series (intervals from PT1H) gets no PT10M bucket."""
+    config = PlanConfig(intervals=INTERVALS[1:])
+    plan = plan_datastream(
+        config,
+        watermark=at(12, day=27),
+        initialized=False,
+        observation_times=[at(10, 5), at(10, 15)],
+    )
+    assert "PT10M" not in plan.buckets
+    assert starts(plan, "PT1H") == [at(10)]
+    watermark = at(10, 40)
+    plan = plan_datastream(
+        config,
+        watermark=watermark,
+        initialized=True,
+        previous_watermark=at(10, 30),
+        observation_times=[at(10, 35)],
+        rows=today_rows(watermark, config),
+    )
+    assert "PT10M" not in plan.buckets
+    assert starts(plan, "PT1H") == [at(10)]
+
+
+def test_unknown_interval_is_rejected():
+    with pytest.raises(ValueError):
+        PlanConfig(intervals=("PT5M",))
 
 
 # --- sampled, later runs ------------------------------------------------------

@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from service.buckets import Bucket
+from service.buckets import INTERVALS, Bucket
 from service.calculation import CalculationSettings, Observation
 from service.cycle import compute_plan, read_windows, run_cycle
 from service.planning import Plan, RowInfo
@@ -176,7 +176,8 @@ def test_first_cycle_test_only_writes_nothing():
     report = run_cycle(store, source, test_only=True)
     ds = report.datastreams[0]
     assert ds.error is None and ds.initial
-    assert ds.written["PT10M"] == 12 and ds.written["PT1H"] == 2
+    # a 10-minute series is not aggregated on 10 minutes
+    assert ds.written["PT10M"] == 0 and ds.written["PT1H"] == 2
     assert ds.results["PT1H"][0].count_value == 6
     assert store.rows == {} and store.committed_watermark is None
     assert not report.watermark_saved
@@ -187,7 +188,7 @@ def test_first_cycle_writes_results_watermark_and_initialized():
     store = FakeStore([config(20)], now=at(12, 5))
     report = run_cycle(store, source)
     assert report.ok and report.watermark_saved
-    assert store.count(20, "PT10M") == 12
+    assert store.count(20, "PT10M") == 0  # 10-minute series: from 1 hour
     assert store.count(20, "PT1H") == 2
     assert store.count(20, "P1D") == 1 and store.count(20, "P1Y") == 1
     assert store.committed_watermark == at(12, 5)
@@ -214,10 +215,10 @@ def test_second_cycle_is_incremental():
     report = run_cycle(store, source)
     ds = report.datastreams[0]
     assert not ds.initial
-    assert ds.planned["PT10M"] == 1  # (12:00, 12:10]
+    assert ds.planned["PT10M"] == 0  # not aggregated for a 10-minute series
     assert ds.planned["PT1H"] == 1  # (12:00, 13:00]
     assert ds.planned["P1M"] == 0  # month already computed today
-    assert store.rows[(20, "PT10M", at(12))].sum_value == 99.0
+    assert store.rows[(20, "PT1H", at(12))].sum_value == 99.0
     assert store.committed_watermark == at(12, 15)
 
 
@@ -228,7 +229,7 @@ def test_a_failing_datastream_keeps_the_watermark():
     report = run_cycle(store, source)
     assert not report.ok and not report.watermark_saved
     assert "samplingFrequency" in report.datastreams[1].error
-    assert store.count(20, "PT10M") == 12  # the healthy one is committed
+    assert store.count(20, "PT1H") == 2  # the healthy one is committed
     assert store.committed_watermark is None
     assert store.configs[20].initialized  # committed with its results
     assert not store.configs[21].initialized
@@ -275,7 +276,7 @@ def test_a_failure_does_not_repeat_the_first_run_of_the_others():
     initial = {ds.datastream_id: ds.initial for ds in report.datastreams}
     assert initial == {20: False, 21: False, 22: True}
     assert report.watermark_saved and store.committed_watermark == at(12, 25)
-    assert store.count(21, "PT10M") == 12
+    assert store.count(21, "PT1H") == 2
 
 
 def test_test_only_does_not_set_initialized():
@@ -332,12 +333,34 @@ def test_start_time_on_midnight_writes_nothing_before_it():
         now=datetime(2026, 11, 1, 3, tzinfo=CET),
     )
     run_cycle(store, source)
-    assert (
-        store.count(7, "PT10M") == 12
-    )  # 00:00 belongs to (23:50, 00:00], outside the domain
+    # 00:00 belongs to (23:00, 00:00], outside the domain: two hours
+    assert store.count(7, "PT1H") == 2
     assert store.count(7, "P1M") == 1  # November only, no October row
     month = store.rows[(7, "P1M", datetime(2026, 11, 1, tzinfo=CET))]
     assert month.count_total == 12
+
+
+def test_intervals_follow_the_sampling_frequency():
+    """1 and 5 minutes: every interval; 10 minutes: from 1 hour; 1 hour: from 1 day."""
+    expected = {
+        timedelta(minutes=1): INTERVALS,
+        timedelta(minutes=5): INTERVALS,
+        TEN: INTERVALS[1:],
+        timedelta(minutes=20): INTERVALS[1:],
+        timedelta(hours=1): INTERVALS[2:],
+    }
+    for step, intervals in expected.items():
+        source = FakeSource()
+        source.info[30] = DatastreamInfo(30, step, 0)
+        source.add(30, Observation(at(10, 1), 1.0), at(10, 2))
+        store = FakeStore([config(30)], now=at(12, 5))
+        report = run_cycle(store, source, test_only=True)
+        planned = {
+            interval
+            for interval, count in report.datastreams[0].planned.items()
+            if count
+        }
+        assert planned == set(intervals), step
 
 
 def test_compute_plan_reads_each_window_once():

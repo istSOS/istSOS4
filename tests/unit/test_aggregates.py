@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
+from app.v1.endpoints import aggregation_functions
 from app.v1.endpoints.exceptions import BadRequest
 from app.v1.endpoints.read import aggregate
 
@@ -36,6 +37,7 @@ def test_unsupported_parameters_are_rejected(name):
 
 def test_interval_selects_table_and_func_selects_result():
     query = parse(**{"$interval": "P1D", "$func": "count"})
+    assert query["interval"] == "P1D"
     assert query["table"] == "observations_1day"
     assert query["result"] == "COALESCE(count_value::double precision, -999.9)"
     assert query["integer_result"] is True
@@ -202,3 +204,38 @@ def test_query_parameter_dependency_resolves_and_missing_func_is_400():
         api.v1.dependency_overrides.pop(get_pool, None)
     assert response.status_code == 400
     assert "$func is required" in response.json()["message"]
+
+
+@pytest.mark.parametrize(
+    "mode, step, interval, skipped",
+    [
+        ("sampled", timedelta(minutes=10), "PT10M", True),
+        ("sampled", timedelta(minutes=10), "PT1H", False),
+        ("sampled", timedelta(minutes=5), "PT10M", False),
+        ("sampled", timedelta(hours=1), "PT1H", True),
+        ("sampled", timedelta(hours=1), "P1D", False),
+        ("sampled", timedelta(days=7), "P7D", True),
+        ("sampled", timedelta(days=7), "P1M", False),
+        ("sampled", None, "PT10M", False),
+        ("event", timedelta(minutes=10), "PT10M", False),
+    ],
+)
+def test_skipped_interval_follows_the_sampling_frequency(
+    mode, step, interval, skipped
+):
+    assert (
+        aggregation_functions.skipped_interval(mode, step, interval) is skipped
+    )
+
+
+def test_check_interval_rejects_a_skipped_interval():
+    configuration = {
+        "mode": "sampled",
+        "properties": '{"samplingFrequency": "PT10M"}',
+    }
+    with pytest.raises(BadRequest):
+        aggregate.check_interval(1, configuration, "PT10M")
+    aggregate.check_interval(1, configuration, "PT1H")
+    aggregate.check_interval(
+        1, {"mode": "sampled", "properties": None}, "PT10M"
+    )

@@ -1,7 +1,13 @@
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from service.buckets import Bucket, bucket_containing, iter_buckets
+from service.buckets import (
+    INTERVALS,
+    Bucket,
+    bucket_containing,
+    intervals_for,
+    iter_buckets,
+)
 
 UTC = timezone.utc
 CET = timezone(timedelta(hours=1))
@@ -114,3 +120,26 @@ def test_iter_buckets_are_contiguous():
     )
     assert [b.start.month for b in buckets] == [1, 2, 3, 4, 5, 6]
     assert all(a.end == b.start for a, b in zip(buckets, buckets[1:]))
+
+
+@pytest.mark.parametrize(
+    "step, expected",
+    [
+        (timedelta(minutes=1), INTERVALS),
+        (timedelta(minutes=5), INTERVALS),
+        (timedelta(minutes=10), ("PT1H", "P1D", "P7D", "P1M", "P1Y")),
+        (timedelta(minutes=20), ("PT1H", "P1D", "P7D", "P1M", "P1Y")),
+        (timedelta(hours=1), ("P1D", "P7D", "P1M", "P1Y")),
+        (timedelta(days=1), ("P7D", "P1M", "P1Y")),
+        (timedelta(days=7), ("P1M", "P1Y")),
+    ],
+)
+def test_sampled_intervals_skip_those_not_longer_than_the_step(step, expected):
+    """A sampled series starts above its own sampling frequency."""
+    assert intervals_for("sampled", step) == expected
+
+
+def test_event_and_unknown_frequency_keep_every_interval():
+    """Event series and series without samplingFrequency: all intervals."""
+    assert intervals_for("event", timedelta(minutes=10)) == INTERVALS
+    assert intervals_for("sampled", None) == INTERVALS

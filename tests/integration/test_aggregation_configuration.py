@@ -578,6 +578,20 @@ def test_aggregates_not_found(client):
     assert aggregates(client, 1, **{"$interval": "PT1H"}).status_code == 400
 
 
+def test_aggregates_skip_intervals_not_longer_than_the_sampling(client):
+    """Datastream 1 is sampled every 10 minutes: no PT10M, PT1H still served."""
+    post(client)
+    skipped = aggregates(client, 1, **{"$func": "sum", "$interval": "PT10M"})
+    assert skipped.status_code == 400
+    assert "not aggregated on PT10M" in skipped.json()["message"]
+    served = aggregates(client, 1, **{"$func": "sum", "$interval": "PT1H"})
+    assert served.status_code == 200, served.text
+    # An event series keeps every interval.
+    post(client, datastreamId=4, mode="event", referenceDatastreamId=1)
+    event = aggregates(client, 4, **{"$func": "sum", "$interval": "PT10M"})
+    assert event.status_code == 200, event.text
+
+
 def test_a_caller_role_does_not_stay_on_pooled_connections(
     client, store, monkeypatch
 ):
