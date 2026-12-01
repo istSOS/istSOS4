@@ -16,12 +16,12 @@ The administrator `/Aggregations` API manages one configuration
 per source Datastream. It replaces `/AggregationJobs`; it does not create or
 modify derived Datastreams. PATCH supports all editable
 settings, and DELETE removes only the configuration. See the
-[aggregation schema](README_aggregation.md#table-datastream_configuration)
+[aggregation schema](README_AGGREGATION.md#table-datastream_configuration)
 for the fields.
 
 New database images install the aggregation schema automatically: `database/Dockerfile`
 loads `istsos_aggregation.sql` (tables, constraints and watermark are described in
-[README_aggregation.md](README_aggregation.md)).
+[README_AGGREGATION.md](README_AGGREGATION.md)).
 Existing databases are not migrated: rebuild them from the image. All six intervals are
 predefined. The configuration table is
 available with or without versioning and with duplicate names allowed.
@@ -38,7 +38,7 @@ including Observation, are plain PostgreSQL tables. Time bucketing uses the core
 (`functions.sql`) have been removed. The result
 schema creates six shared tables for 10 minutes, one hour,
 one day, seven days, one calendar month and one calendar year. See the
-[aggregation schema](README_aggregation.md#result-tables) for columns and
+[aggregation schema](README_AGGREGATION.md#result-tables) for columns and
 constraints. Calculation and refresh are performed by the Python worker;
 there are no automatic aggregation jobs or retention policies; results are read through `GET /Datastreams(id)/Aggregates`.
     
@@ -67,7 +67,7 @@ including errors, timestamps, consecutive failures and a durable processing chec
 It is a normal table, managed by the Python service and exposed read-only via
 `/Aggregations(id)/ProcessingState`. A trigger creates the state row of each
 new configuration. Configuration deletion cascades to
-its state. See the [aggregation schema](README_aggregation.md#table-processing_state).
+its state. See the [aggregation schema](README_AGGREGATION.md#table-processing_state).
 
 `istsos_aggregation.sql` also installs a privileged, read-only safe system-time
 watermark function for late-commit handling. The service performs pandas calculations, transactional bucket/cursor
