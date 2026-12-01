@@ -38,6 +38,34 @@ TABLES = {
 
 BOUNDARY_MODES = ("right_closed", "left_closed")
 
+# Length of the intervals that have a fixed one; months and years are longer
+# than any samplingFrequency, so they are always aggregated.
+FIXED_LENGTHS = {
+    "PT10M": timedelta(minutes=10),
+    "PT1H": timedelta(hours=1),
+    "P1D": timedelta(days=1),
+    "P7D": timedelta(days=7),
+}
+
+
+def intervals_for(mode: str, sampling_step: timedelta | None) -> tuple:
+    """Intervals aggregated for a Datastream.
+
+    A sampled series skips the intervals not longer than its samplingFrequency:
+    each bucket would hold at most one value. A 10-minute series starts at 1
+    hour, an hourly one at 1 day, a 1- or 5-minute one keeps every interval.
+    Event series, and series without a samplingFrequency, keep every interval.
+    """
+    if mode != "sampled" or sampling_step is None:
+        return INTERVALS
+    return tuple(
+        interval
+        for interval in INTERVALS
+        if interval not in FIXED_LENGTHS
+        or FIXED_LENGTHS[interval] > sampling_step
+    )
+
+
 # Intervals with a fixed length (months and years have not).
 FIXED_LENGTHS = {
     "PT10M": timedelta(minutes=10),

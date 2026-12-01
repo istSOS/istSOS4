@@ -32,6 +32,11 @@ sampled series
     "Once a day / month" is read from calculated_at of the current row, in the
     configured fixed offset.
 
+intervals
+    a sampled series skips the intervals not longer than its
+    samplingFrequency (buckets.intervals_for): a 10-minute series starts at
+    1 hour. Event series keep every interval.
+
 event series
     nothing is evaluated after the last observation of the reference
     Datastream (the limit): buckets without events are 0 only up to there.
@@ -69,12 +74,17 @@ class PlanConfig:
     boundary_mode: str = "right_closed"
     start_time: datetime | None = None
     end_time: datetime | None = None
+    # Intervals aggregated for the Datastream (see buckets.intervals_for).
+    intervals: tuple = INTERVALS
 
     def __post_init__(self):
-        """Reject an unknown mode or offset."""
+        """Reject an unknown mode, offset or interval."""
         if self.mode not in MODES:
             raise ValueError(f"Unknown mode {self.mode!r}")
         fixed_timezone(self.utc_offset_minutes)
+        unknown = set(self.intervals) - set(INTERVALS)
+        if unknown:
+            raise ValueError(f"Unknown intervals {sorted(unknown)}")
 
 
 @dataclass(frozen=True)
@@ -202,9 +212,9 @@ def plan_initial(
         return Plan(None, {})
     lower = domain_start if domain_start is not None else config.start_time
     if lower is None or lower >= until:
-        return Plan(until, {interval: () for interval in INTERVALS})
+        return Plan(until, {interval: () for interval in config.intervals})
     buckets = {}
-    for interval in INTERVALS:
+    for interval in config.intervals:
         found = []
         for bucket in iter_buckets(
             lower,
@@ -293,11 +303,14 @@ def plan_datastream(
             for instant in times
         }
 
-    selected: dict[str, set] = {interval: set() for interval in INTERVALS}
+    # Only the intervals aggregated for this Datastream are planned.
+    selected: dict[str, set] = {
+        interval: set() for interval in config.intervals
+    }
 
     if config.mode == "event":
         open_buckets = open_scheduled_buckets(config, until)
-        for interval in INTERVALS:
+        for interval in config.intervals:
             found = touched(interval)
             frontier = frontiers.get(interval) or lower
             if frontier is not None and frontier < until:
@@ -320,10 +333,12 @@ def plan_datastream(
                     found.add(current)
             selected[interval] |= found
     elif not initialized:
-        for interval in INTERVALS:
+        for interval in config.intervals:
             selected[interval] |= touched(interval)
     else:
         for interval in SHORT_INTERVALS:
+            if interval not in selected:
+                continue
             selected[interval] |= touched(interval)
             if previous_watermark < until:
                 selected[interval] |= {
@@ -335,6 +350,8 @@ def plan_datastream(
                 }
         candidates = scheduled_candidates(config, watermark)
         for interval in SCHEDULED_INTERVALS:
+            if interval not in selected:
+                continue
             current, previous = candidates[interval]
             if scheduled_due(
                 interval,

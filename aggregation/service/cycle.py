@@ -32,7 +32,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from service.buckets import INTERVALS
+from service.buckets import INTERVALS, intervals_for
 from service.calculation import CalculationSettings, calculate_bucket
 from service.planning import (
     Plan,
@@ -109,14 +109,15 @@ def calculation_settings(
     )
 
 
-def plan_config(config: Configuration) -> PlanConfig:
-    """Planner settings from a configuration."""
+def plan_config(config: Configuration, sampling_step=None) -> PlanConfig:
+    """Planner settings from a configuration and the Datastream samplingFrequency."""
     return PlanConfig(
         mode=config.mode,
         utc_offset_minutes=config.utc_offset_minutes,
         boundary_mode=config.boundary_mode,
         start_time=config.start_time,
         end_time=config.end_time,
+        intervals=intervals_for(config.mode, sampling_step),
     )
 
 
@@ -219,7 +220,7 @@ def process_datastream(
     settings = calculation_settings(
         config, info.sampling_step, info.constraint_count
     )
-    planner = plan_config(config)
+    planner = plan_config(config, info.sampling_step)
 
     reference_last = None
     if config.mode == "event":
