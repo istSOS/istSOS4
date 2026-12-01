@@ -1,0 +1,409 @@
+# Copyright 2025 SUPSI
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Aggregation cycle.
+
+One cycle over every enabled configuration: plan the buckets, read the
+observations, calculate and write the results. The results of each
+Datastream are committed as soon as it is done, together with its
+initialized flag after a first run; the new watermark only when every
+enabled Datastream succeeded (all or nothing). With test_only nothing is
+written.
+
+A Datastream initialized in a cycle whose watermark is not saved reads, at
+the next cycle, the changes since the previous watermark: a part its first
+run already covered, rewritten with the same values by the upsert.
+"""
+
+import bisect
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from service.buckets import INTERVALS
+from service.calculation import CalculationSettings, calculate_bucket
+from service.planning import (
+    Plan,
+    PlanConfig,
+    evaluation_limit,
+    open_scheduled_buckets,
+    plan_datastream,
+    plan_initial,
+    scheduled_candidates,
+)
+from service.source import Source
+from service.store import Configuration, Store
+
+logger = logging.getLogger("aggregation")
+
+READ_SPAN = timedelta(
+    days=7
+)  # longest period read in one go (or one bucket, if longer)
+WRITE_BATCH = 2000  # result rows per upsert
+
+
+@dataclass
+class DatastreamReport:
+    """What a cycle did for one Datastream."""
+
+    datastream_id: int
+    initial: bool = False
+    until: datetime | None = None
+    planned: dict = field(default_factory=dict)  # interval -> buckets planned
+    written: dict = field(
+        default_factory=dict
+    )  # interval -> rows written (computed in test_only)
+    results: dict = field(
+        default_factory=dict
+    )  # interval -> results, test_only only
+    error: str | None = None
+    seconds: float = 0.0
+
+
+@dataclass
+class CycleReport:
+    """What a cycle did overall."""
+
+    watermark: datetime
+    previous_watermark: datetime | None
+    test_only: bool
+    datastreams: list = field(default_factory=list)
+    watermark_saved: bool = False
+    skipped: bool = False  # another writing cycle was running
+
+    @property
+    def ok(self) -> bool:
+        """True if the cycle ran and no Datastream failed."""
+        return not self.skipped and all(
+            report.error is None for report in self.datastreams
+        )
+
+
+def calculation_settings(
+    config: Configuration, sampling_step, constraint_count
+) -> CalculationSettings:
+    """Calculation settings from a configuration and the Datastream metadata."""
+    return CalculationSettings(
+        min_input_quality=config.min_input_quality,
+        mode=config.mode,
+        ignore_quality=config.ignore_quality,
+        force_quality=config.force_quality,
+        min_coverage=config.min_coverage,
+        max_consecutive_missing=config.max_consecutive_missing,
+        missing_values=config.missing_values,
+        boundary_mode=config.boundary_mode,
+        sampling_step=sampling_step if config.mode == "sampled" else None,
+        constraint_count=constraint_count,
+    )
+
+
+def plan_config(config: Configuration) -> PlanConfig:
+    """Planner settings from a configuration."""
+    return PlanConfig(
+        mode=config.mode,
+        utc_offset_minutes=config.utc_offset_minutes,
+        boundary_mode=config.boundary_mode,
+        start_time=config.start_time,
+        end_time=config.end_time,
+    )
+
+
+def read_windows(buckets: dict, span: timedelta):
+    """Buckets of every interval read together: lists of (interval, bucket).
+
+    Buckets are taken by start. A window holds the buckets that start less
+    than max(span, longest bucket of the window) after its first start: a year
+    bucket takes every bucket that starts in its year, so on a first run each
+    observation is read about once for all six intervals, not once per interval.
+    """
+    items = sorted(
+        (
+            (interval, bucket)
+            for interval, found in buckets.items()
+            for bucket in found
+        ),
+        key=lambda item: (item[1].start, item[1].start - item[1].end),
+    )
+    window = []
+    first = longest = None
+    for interval, bucket in items:
+        if window and bucket.start >= first + max(span, longest):
+            yield window
+            window = []
+        if not window:
+            first, longest = bucket.start, bucket.end - bucket.start
+        window.append((interval, bucket))
+        longest = max(
+            longest, bucket.end - bucket.start
+        )  # kept as it goes: one pass
+    if window:
+        yield window
+
+
+def compute_plan(
+    source: Source,
+    datastream_id: int,
+    plan: Plan,
+    settings: CalculationSettings,
+    domain_start: datetime | None,
+    read_span: timedelta = READ_SPAN,
+) -> dict:
+    """{interval: results} of the planned buckets, reading each window of buckets once."""
+    results = {interval: [] for interval in INTERVALS}
+    for window in read_windows(plan.buckets, read_span):
+        first = min(bucket.start for interval, bucket in window)
+        last = min(max(bucket.end for interval, bucket in window), plan.until)
+        observations = source.observations(datastream_id, first, last)
+        observations.sort(key=lambda observation: observation.phenomenon_time)
+        times = [observation.phenomenon_time for observation in observations]
+        for interval, bucket in window:
+            low = bisect.bisect_left(times, bucket.start)
+            high = bisect.bisect_right(times, bucket.end)
+            result = calculate_bucket(
+                bucket,
+                observations[low:high],
+                settings,
+                plan.until,
+                domain_start,
+            )
+            if result is not None:
+                results[interval].append(result)
+    for found in results.values():
+        found.sort(key=lambda result: result.bucket_start)
+    return results
+
+
+def domain_start_of(source: Source, config: Configuration) -> datetime | None:
+    """start_time, or the first observation when start_time is not set.
+
+    The domain follows the bucket closure: with right_closed it excludes its
+    start, so a domain taken from the first observation starts just before it.
+    """
+    if config.start_time is not None:
+        return config.start_time
+    first = source.first_observation_time(config.datastream_id)
+    if first is not None and config.boundary_mode == "right_closed":
+        first -= timedelta(microseconds=1)
+    return first
+
+
+def process_datastream(
+    store: Store,
+    source: Source,
+    config: Configuration,
+    watermark: datetime,
+    previous_watermark: datetime | None,
+    test_only: bool,
+) -> DatastreamReport:
+    """Plan, calculate and (unless test_only) write one Datastream."""
+    started = time.monotonic()
+    datastream_id = config.datastream_id
+    report = DatastreamReport(datastream_id)
+    info = source.datastream_info(datastream_id)
+    if config.mode == "sampled" and info.sampling_step is None:
+        raise ValueError(
+            f"Datastream {datastream_id} has no samplingFrequency in properties"
+        )
+    settings = calculation_settings(
+        config, info.sampling_step, info.constraint_count
+    )
+    planner = plan_config(config)
+
+    reference_last = None
+    if config.mode == "event":
+        reference_last = source.last_observation_time(
+            config.reference_datastream_id, until=watermark
+        )
+
+    domain_start = domain_start_of(source, config)
+    report.initial = not config.initialized or previous_watermark is None
+
+    if report.initial:
+        plan: Plan = plan_initial(
+            planner,
+            watermark=watermark,
+            domain_start=domain_start,
+            reference_last=reference_last,
+            first_bucket=config.start_time is None,
+        )
+    else:
+        changed = source.changed_observations(
+            datastream_id, previous_watermark, watermark
+        )
+        if config.mode == "sampled":
+            keys = [
+                (interval, bucket.start)
+                for interval, pair in scheduled_candidates(
+                    planner, watermark
+                ).items()
+                for bucket in pair
+            ]
+        else:
+            until = evaluation_limit(planner, watermark, reference_last)
+            keys = [
+                (interval, bucket.start)
+                for interval, bucket in open_scheduled_buckets(
+                    planner, until
+                ).items()
+            ]
+        plan = plan_datastream(
+            planner,
+            watermark=watermark,
+            initialized=True,
+            previous_watermark=previous_watermark,
+            observation_times=[
+                observation.phenomenon_time for observation in changed
+            ],
+            domain_start=domain_start,
+            reference_last=reference_last,
+            rows=store.row_info(datastream_id, keys),
+            frontiers=(
+                store.frontiers(datastream_id)
+                if config.mode == "event"
+                else None
+            ),
+        )
+
+    report.until = plan.until
+    computed = compute_plan(
+        source, datastream_id, plan, settings, domain_start
+    )
+    for interval in INTERVALS:
+        report.planned[interval] = len(plan.buckets.get(interval, ()))
+        results = computed[interval]
+        report.written[interval] = len(results)
+        if test_only:
+            report.results[interval] = results
+            continue
+        for index in range(0, len(results), WRITE_BATCH):
+            store.upsert_results(
+                datastream_id, interval, results[index : index + WRITE_BATCH]
+            )
+    report.seconds = time.monotonic() - started
+    return report
+
+
+def run_cycle(
+    store: Store,
+    source: Source,
+    test_only: bool = False,
+    datastream_ids: list[int] | None = None,
+) -> CycleReport:
+    """One cycle over the enabled configurations.
+
+    A writing cycle holds the cycle lock: if another process (the service or a
+    manual run) is already running one, the cycle is skipped. test_only writes
+    nothing and needs no lock. datastream_ids restricts the cycle to some
+    Datastreams; allowed only with test_only, because the global watermark must
+    cover every Datastream.
+    """
+    if datastream_ids and not test_only:
+        raise ValueError(
+            "Restricting the cycle to some Datastreams needs test_only"
+        )
+    if test_only:
+        return cycle_steps(store, source, test_only, datastream_ids)
+    if not store.try_lock():
+        now = store.database_now()
+        previous = store.watermark()
+        store.rollback()
+        logger.warning(
+            "another aggregation cycle is running: this one is skipped"
+        )
+        return CycleReport(now, previous, test_only, skipped=True)
+    try:
+        return cycle_steps(store, source, test_only, datastream_ids)
+    finally:
+        store.unlock()
+
+
+def cycle_steps(
+    store: Store,
+    source: Source,
+    test_only: bool,
+    datastream_ids: list[int] | None,
+) -> CycleReport:
+    """The cycle itself: plan, calculate and write every Datastream (with its initialized flag), then the watermark."""
+    watermark = store.database_now()
+    previous = store.watermark()
+    report = CycleReport(watermark, previous, test_only)
+    configurations = store.enabled_configurations()
+    store.rollback()  # end the read transaction: each Datastream gets its own
+    if datastream_ids:
+        configurations = [
+            config
+            for config in configurations
+            if config.datastream_id in datastream_ids
+        ]
+    logger.info(
+        "cycle watermark %s (previous %s), %d configurations%s",
+        watermark.isoformat(),
+        previous.isoformat() if previous else None,
+        len(configurations),
+        ", test_only" if test_only else "",
+    )
+
+    for config in configurations:
+        try:
+            datastream_report = process_datastream(
+                store, source, config, watermark, previous, test_only
+            )
+            if test_only:
+                store.rollback()
+            else:
+                if datastream_report.initial:
+                    store.mark_initialized(
+                        [config.datastream_id]
+                    )  # same transaction as its results
+                store.commit()
+            logger.info(
+                "datastream %d: %s run until %s, planned %s, rows %s, %.1f s",
+                config.datastream_id,
+                "first" if datastream_report.initial else "incremental",
+                (
+                    datastream_report.until.isoformat()
+                    if datastream_report.until
+                    else None
+                ),
+                datastream_report.planned,
+                datastream_report.written,
+                datastream_report.seconds,
+            )
+        except (
+            Exception
+        ) as error:  # one Datastream failing must not stop the others
+            store.rollback()
+            datastream_report = DatastreamReport(
+                config.datastream_id, error=f"{type(error).__name__}: {error}"
+            )
+            logger.error(
+                "datastream %d failed: %s",
+                config.datastream_id,
+                datastream_report.error,
+            )
+        report.datastreams.append(datastream_report)
+
+    if test_only:
+        store.rollback()
+    elif report.ok:
+        store.save_watermark(watermark)
+        store.commit()
+        report.watermark_saved = True
+        logger.info("watermark saved: %s", watermark.isoformat())
+    else:
+        logger.warning(
+            "some Datastreams failed: watermark not saved, next cycle repeats"
+        )
+    return report
