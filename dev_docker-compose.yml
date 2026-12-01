@@ -82,30 +82,23 @@ services:
     build:
       context: ./aggregation
       dockerfile: Dockerfile
-    restart: always
     container_name: istsos4-aggregation
     depends_on:
+      database:
+        condition: service_started
       api:
         condition: service_started
     environment:
-      POSTGRES_HOST: ${POSTGRES_HOST:-database}
-      POSTGRES_PORT: ${POSTGRES_PORT:-5432}
-      POSTGRES_DB: ${POSTGRES_DB:-istsos}
-      AGGREGATION_ENABLED: ${AGGREGATION_ENABLED:-0}
-      AGGREGATION_SCHEDULE: "${AGGREGATION_SCHEDULE:-*/10 * * * *}"
-      AGGREGATION_UTC_OFFSET_MINUTES: ${AGGREGATION_UTC_OFFSET_MINUTES:-60}
+      AGGREGATION_API_URL: http://api:5000${SUBPATH}${VERSION}
+      AGGREGATION_API_AUTH: ${AUTHORIZATION:-0}
+      AGGREGATION_API_USERNAME: ${ISTSOS_ADMIN:-}
+      AGGREGATION_API_PASSWORD: ${ISTSOS_ADMIN_PASSWORD:-}
+      AGGREGATION_DB_DSN: host=database port=5432 dbname=${POSTGRES_DB} user=${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AGGREGATION_SCHEDULE: "${AGGREGATION_SCHEDULE:-3-59/10 * * * *}"
       AGGREGATION_RUN_ON_STARTUP: ${AGGREGATION_RUN_ON_STARTUP:-0}
-      AGGREGATION_WRITE_BATCH_SIZE: ${AGGREGATION_WRITE_BATCH_SIZE:-2000}
-      AGGREGATION_REQUEST_TIMEOUT_SECONDS: ${AGGREGATION_REQUEST_TIMEOUT_SECONDS:-30}
-      AGGREGATION_LOG_RESULTS: ${AGGREGATION_LOG_RESULTS:-0}
-      AGGREGATION_API_URL: ${AGGREGATION_API_URL:-http://api:5000${SUBPATH:-/istsos4}${VERSION:-/v1.1}}
-      AUTHORIZATION: ${AUTHORIZATION:-0}
-      ISTSOS_ADMIN: ${ISTSOS_ADMIN:-admin}
-      ISTSOS_ADMIN_PASSWORD: ${ISTSOS_ADMIN_PASSWORD:-admin}
-    volumes:
-      - ./aggregation:/app/aggregation:ro
-    working_dir: /app
-    stop_grace_period: 100s
+      AGGREGATION_PAGE_SIZE: ${AGGREGATION_PAGE_SIZE:-1000}
+      AGGREGATION_LOG_LEVEL: ${AGGREGATION_LOG_LEVEL:-INFO}
     networks:
       - istsos4-network
 
