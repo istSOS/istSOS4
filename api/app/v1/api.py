@@ -126,7 +126,7 @@ if NETWORK:
 tags_metadata += [
     {
         "name": "Aggregations",
-        "description": "Per-Datastream settings for the aggregation service. Configuration only; no database jobs are scheduled.",
+        "description": "Per-Datastream configuration of the aggregation service (the service runs separately). Configurations are created and deleted; only enabled can be changed.",
     },
     {
         "name": "Aggregates",

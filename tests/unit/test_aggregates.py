@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from app.v1.endpoints.exceptions import BadRequest
@@ -37,11 +37,29 @@ def test_unsupported_parameters_are_rejected(name):
 def test_interval_selects_table_and_func_selects_result():
     query = parse(**{"$interval": "P1D", "$func": "count"})
     assert query["table"] == "observations_1day"
-    assert query["result"] == "count_numeric"
+    assert query["result"] == "COALESCE(count_value::double precision, -999.9)"
+    assert query["integer_result"] is True
 
 
 def test_missing_values_become_minus_999():
-    assert parse(**{"$func": "avg"})["result"] == "COALESCE(avg_value, -999.9)"
+    assert (
+        parse(**{"$func": "avg"})["result"]
+        == "COALESCE(avg_value::double precision, -999.9)"
+    )
+
+
+def test_label_left_uses_the_bucket_start():
+    query = aggregate.parse_request(
+        {
+            "$func": "sum",
+            "$interval": "PT1H",
+            "$filter": "phenomenonTime ge 2026-11-16T00:00:00Z",
+            "$orderby": "phenomenonTime desc",
+        },
+        "left",
+    )
+    assert query["where"] == "bucket_start >= $2"
+    assert query["order"] == ["bucket_start DESC", "bucket_start ASC"]
 
 
 def test_phenomenon_time_filter_compares_bucket_end():
@@ -51,7 +69,7 @@ def test_phenomenon_time_filter_compares_bucket_end():
         }
     )
     assert query["where"].startswith(
-        "(bucket_end >= $2 AND COALESCE(sum_value,"
+        "(bucket_end >= $2 AND COALESCE(sum_value::double precision,"
     )
     assert query["where"].endswith("> $3)")
     assert query["filter_params"] == [datetime(2026, 11, 16, tzinfo=UTC), 0.5]
@@ -117,27 +135,46 @@ def test_invalid_paging_and_projection_are_rejected(params):
         parse(**params)
 
 
-def test_serialize_shapes_a_bucket_like_an_observation():
-    row = {
-        "bucket_start": datetime(2026, 11, 16, 0, tzinfo=UTC),
-        "bucket_end": datetime(2026, 11, 16, 1, tzinfo=UTC),
-        "calculated_at": datetime(2026, 11, 16, 1, 3, tzinfo=UTC),
-        "result": 1.2,
-        "result_quality": 51,
-        "count_total": 6,
-        "count_numeric": 6,
-        "expected_count": 6,
-        "coverage": 1.0,
-        "evaluated_until": datetime(2026, 11, 16, 0, 40, tzinfo=UTC),
-    }
-    item = aggregate.serialize(row, 10, aggregate.OUTPUT)
-    assert (
-        item["phenomenonTime"] == "2026-11-16T00:00:00Z/2026-11-16T01:00:00Z"
+def test_offset_text_is_written_like_isoformat():
+    for minutes in (60, 0, -300, -330, 345):
+        expected = datetime(
+            2026, 1, 1, tzinfo=timezone(timedelta(minutes=minutes))
+        ).isoformat()[-6:]
+        assert aggregate.offset_text(minutes) == expected
+
+
+def test_item_has_only_the_selected_fields_in_order():
+    sql = aggregate.item_sql(
+        ("result", "phenomenonTime"), "avg", "right", 60, "$2"
     )
-    assert item["resultTime"] == "2026-11-16T01:03:00Z"
-    assert "@iot.id" not in item
-    assert item["parameters"]["open"] is True
-    assert item["Datastream@iot.navigationLink"].endswith("/Datastreams(10)")
+    assert sql.startswith("json_build_object('result', ")
+    assert sql.index("'result'") < sql.index("'phenomenonTime'")
+    for absent in ("resultTime", "parameters", "navigationLink", "coverage"):
+        assert absent not in sql
+
+
+def test_item_count_is_an_integer_and_label_picks_the_bound():
+    count = aggregate.item_sql(("result",), "count", "right", 60, "$2")
+    assert "to_json(count_value)" in count and "-999.9" in count
+    left = aggregate.item_sql(("phenomenonTime",), "sum", "left", -300, "$2")
+    assert (
+        "bucket_start" in left
+        and "bucket_end" not in left
+        and "-05:00" in left
+    )
+
+
+def test_page_reads_one_row_more_than_top_and_keeps_the_order():
+    query = parse(**{"$orderby": "result desc", "$top": "10", "$skip": "20"})
+    sql = aggregate.page_sql(
+        query,
+        "json_build_object()",
+        "aggregation.observations_1hour",
+        "datastream_id = $1",
+    )
+    assert "LIMIT 11 OFFSET 20" in sql
+    assert "position <= 10" in sql and "count(*) > 10 AS more" in sql
+    assert "sort_0 DESC, sort_1 ASC" in sql
 
 
 def test_route_is_registered_before_the_catch_all():
@@ -148,14 +185,6 @@ def test_route_is_registered_before_the_catch_all():
         path.endswith("/Datastreams({datastream_id})/Aggregates")
         for path in paths
     )
-
-
-def test_floating_point_noise_is_removed_from_values():
-    assert aggregate.clean(8.799999999999997) == 8.8
-    assert aggregate.clean(0.1 + 0.2) == 0.3
-    assert aggregate.clean(-999.9) == -999.9
-    assert aggregate.clean(12.3456789) == 12.3456789
-    assert aggregate.clean(44) == 44 and aggregate.clean(None) is None
 
 
 def test_query_parameter_dependency_resolves_and_missing_func_is_400():

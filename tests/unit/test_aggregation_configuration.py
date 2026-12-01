@@ -1,4 +1,4 @@
-"""Business rules for the configuration contract, independent of a database."""
+"""Rules of the /Aggregations configuration contract that need no database."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -8,192 +8,253 @@ from app.v1.endpoints.exceptions import BadRequest, Forbidden
 
 
 def create(**overrides):
+    """Validate a minimal sampled payload with some properties changed."""
     return configurations.validate_create_payload(
-        {"datastreamId": 13, "minInputQuality": 3, **overrides}
+        {"datastreamId": 7, "minInputQuality": 2, **overrides}
     )
 
 
-def test_required_qc_has_no_fallback_and_zero_is_a_valid_choice():
-    with pytest.raises(BadRequest, match="minInputQuality.*required"):
-        configurations.validate_create_payload({"datastreamId": 13})
+def event(**overrides):
+    """Validate a minimal event payload with some properties changed."""
+    return create(mode="event", referenceDatastreamId=8, **overrides)
+
+
+def test_defaults_match_the_schema():
+    values = create()
+    assert values == {
+        "datastreamId": 7,
+        "enabled": True,
+        "mode": "sampled",
+        "referenceDatastreamId": None,
+        "ignoreQuality": False,
+        "minInputQuality": 2,
+        "forceQuality": None,
+        "minCoverage": None,
+        "maxConsecutiveMissing": None,
+        "boundaryMode": "right_closed",
+        "label": "right",
+        "utcOffsetMinutes": 60,
+        "startTime": None,
+        "endTime": None,
+        "missingValues": [-999.9],
+    }
+
+
+@pytest.mark.parametrize("key", ["datastreamId", "minInputQuality"])
+def test_required_properties(key):
+    payload = {"datastreamId": 7, "minInputQuality": 2}
+    del payload[key]
+    with pytest.raises(BadRequest, match=f"'{key}' is required"):
+        configurations.validate_create_payload(payload)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "datastreamId",
+        "enabled",
+        "mode",
+        "ignoreQuality",
+        "minInputQuality",
+        "boundaryMode",
+        "label",
+        "utcOffsetMinutes",
+        "missingValues",
+    ],
+)
+def test_not_null_properties(key):
     with pytest.raises(BadRequest, match="cannot be null"):
-        create(minInputQuality=None)
-    assert create(minInputQuality=0)["minInputQuality"] == 0
+        create(**{key: None})
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "id",
+        "initialized",
+        "minObservations",
+        "conversionFactor",
+        "recomputeWindow",
+        "resultQualityKey",
+        "referenceMaxAge",
+        "createdAt",
+    ],
+)
+def test_read_only_and_removed_properties_are_refused(key):
+    with pytest.raises(BadRequest, match="Invalid or read-only"):
+        create(**{key: 1})
+
+
+def test_payload_must_be_an_object():
+    with pytest.raises(BadRequest):
+        configurations.validate_create_payload([])
 
 
 @pytest.mark.parametrize("quality", [-1, 4, True, 1.0, "3", [], {}])
-def test_quality_is_an_automatic_level_not_an_arbitrary_mask(quality):
+def test_min_input_quality_is_a_level(quality):
     with pytest.raises(BadRequest):
         create(minInputQuality=quality)
 
 
-@pytest.mark.parametrize("identifier", [0, -1, True, "13", 1.5, 2**63])
-def test_source_id_is_a_positive_bigint(identifier):
+def test_min_input_quality_zero_is_valid():
+    assert create(minInputQuality=0)["minInputQuality"] == 0
+
+
+@pytest.mark.parametrize("identifier", [0, -1, True, "7", 1.5, 2**63])
+def test_datastream_id_is_a_positive_bigint(identifier):
     with pytest.raises(BadRequest):
         create(datastreamId=identifier)
 
 
-def test_optional_overrides_remain_unset_instead_of_freezing_worker_defaults():
-    values = create()
-    assert values["enabled"] is True
-    assert values["ignoreQuality"] is False
-    assert values["mode"] == "sampled"
-    assert "intervals" not in values
-    assert values["minCoverage"] is None
-    assert values["conversionFactor"] is None
+@pytest.mark.parametrize("key", ["enabled", "ignoreQuality"])
+@pytest.mark.parametrize("value", [0, 1, "true", [], {}])
+def test_booleans(key, value):
+    with pytest.raises(BadRequest, match="boolean"):
+        create(**{key: value})
 
 
 @pytest.mark.parametrize(
-    "intervals",
-    [None, [], ["PT10M"], ["PT15M"]],
+    "key, value",
+    [
+        ("mode", "continuous"),
+        ("boundaryMode", "closed"),
+        ("label", "mid"),
+        ("label", 1),
+    ],
 )
-def test_intervals_are_fixed_and_not_configuration_overrides(intervals):
-    with pytest.raises(BadRequest):
-        create(intervals=intervals)
-    with pytest.raises(BadRequest):
-        configurations.validate_patch_payload(
-            {"intervals": intervals}, create()
-        )
+def test_choices(key, value):
+    with pytest.raises(BadRequest, match="must be one of"):
+        create(**{key: value})
 
 
 @pytest.mark.parametrize(
-    "coverage", [-0.01, 1.01, float("nan"), float("inf"), True, "0.8"]
+    "coverage", [0, -0.1, 1.01, True, "0.8", float("nan"), float("inf")]
 )
-def test_coverage_is_a_finite_fraction(coverage):
+def test_min_coverage_is_in_zero_one(coverage):
     with pytest.raises(BadRequest):
         create(minCoverage=coverage)
 
 
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("enabled", None),
-        ("enabled", 1),
-        ("mode", None),
-        ("mode", "unknown"),
-        ("minObservations", -1),
-        ("minObservations", True),
-        ("maxConsecutiveMissing", -1),
-        ("recomputeWindow", "PT0S"),
-        ("recomputeWindow", "-PT1H"),
-        ("recomputeWindow", "tomorrow"),
-        ("recomputeWindow", 3600),
-        ("referenceMaxAge", "PT0S"),
-        ("referenceMaxAge", "1 hour"),
-        ("utcOffsetMinutes", 841),
-        ("boundaryMode", "closed"),
-        ("conversionFactor", float("inf")),
-        ("conversionFactor", float("nan")),
-        ("conversionFactor", 10**1000),
-        ("missingValues", [None]),
-        ("missingValues", [float("nan")]),
-        ("resultQualityKey", "  "),
-        ("resultQualityKey", "a" * 256),
-    ],
-)
-def test_invalid_processing_settings_are_rejected(field, value):
+def test_min_coverage_valid_values():
+    assert create(minCoverage=1)["minCoverage"] == 1.0
+    assert create(minCoverage=0.8)["minCoverage"] == 0.8
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, True, "2", 2**31])
+def test_max_consecutive_missing(value):
     with pytest.raises(BadRequest):
-        create(**{field: value})
+        create(maxConsecutiveMissing=value)
 
 
-def test_valid_zero_values_and_empty_missing_marker_list_are_preserved():
+@pytest.mark.parametrize("value", [-841, 841, 60.0, True, "60"])
+def test_utc_offset(value):
+    with pytest.raises(BadRequest):
+        create(utcOffsetMinutes=value)
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, True, "3", 2**63])
+def test_force_quality_is_a_non_negative_bigint(value):
+    with pytest.raises(BadRequest):
+        create(forceQuality=value)
+
+
+def test_force_quality_zero_is_valid():
+    assert create(forceQuality=0)["forceQuality"] == 0
+
+
+def test_event_needs_a_different_reference():
+    with pytest.raises(BadRequest, match="requires 'referenceDatastreamId'"):
+        create(mode="event")
+    with pytest.raises(BadRequest, match="must differ"):
+        create(mode="event", referenceDatastreamId=7)
+    assert event()["referenceDatastreamId"] == 8
+
+
+def test_reference_only_for_event():
+    with pytest.raises(BadRequest, match="only for mode='event'"):
+        create(referenceDatastreamId=8)
+
+
+@pytest.mark.parametrize(
+    "key, value", [("minCoverage", 0.8), ("maxConsecutiveMissing", 2)]
+)
+def test_event_without_completeness_checks(key, value):
+    with pytest.raises(BadRequest, match="only for mode='sampled'"):
+        event(**{key: value})
+
+
+def test_times_need_a_timezone_and_an_order():
     values = create(
-        minCoverage=0,
-        minObservations=0,
-        maxConsecutiveMissing=0,
-        utcOffsetMinutes=0,
-        conversionFactor=0,
-        missingValues=[],
+        startTime="2026-01-01T00:00:00+01:00", endTime="2027-01-01T00:00:00Z"
     )
-    assert values["minObservations"] == 0
-    assert values["conversionFactor"] == 0
-    assert values["missingValues"] == []
-
-
-def test_patch_changes_multiple_settings_and_preserves_omitted_values():
-    existing = create(minCoverage=0.8, maxConsecutiveMissing=2)
-    updated = configurations.validate_patch_payload(
-        {"enabled": False, "minInputQuality": 2, "recomputeWindow": "PT6H"},
-        existing,
-    )
-    assert updated["enabled"] is False
-    assert updated["minInputQuality"] == 2
-    assert updated["recomputeWindow"] == timedelta(hours=6)
-    assert updated["minCoverage"] == 0.8
-    assert updated["maxConsecutiveMissing"] == 2
-
-
-def test_patch_null_resets_overrides_but_cannot_remove_required_qc():
-    existing = create(minCoverage=0.8, conversionFactor=0.2)
-    updated = configurations.validate_patch_payload(
-        {"minCoverage": None, "conversionFactor": None}, existing
-    )
-    assert updated["minCoverage"] is None
-    assert updated["conversionFactor"] is None
-    with pytest.raises(BadRequest):
-        configurations.validate_patch_payload(
-            {"minInputQuality": None}, existing
+    assert values["startTime"] == datetime(2025, 12, 31, 23, tzinfo=UTC)
+    with pytest.raises(BadRequest, match="timezone"):
+        create(startTime="2026-01-01T00:00:00")
+    with pytest.raises(BadRequest, match="timezone"):
+        create(endTime=1)
+    with pytest.raises(BadRequest, match="before"):
+        create(
+            startTime="2026-01-01T00:00:00Z", endTime="2026-01-01T00:00:00Z"
         )
 
 
+def test_missing_values():
+    assert create(missingValues=[])["missingValues"] == []
+    assert create(missingValues=[-999.9, -9999])["missingValues"] == [
+        -999.9,
+        -9999.0,
+    ]
+    for value in ([None], ["x"], [float("nan")], -999.9, [True]):
+        with pytest.raises(BadRequest):
+            create(missingValues=value)
+
+
+def test_patch_accepts_only_enabled():
+    assert configurations.validate_patch_payload({"enabled": False}) is False
+    with pytest.raises(BadRequest, match="delete it and create it again"):
+        configurations.validate_patch_payload(
+            {"enabled": True, "minCoverage": 0.5}
+        )
+    with pytest.raises(BadRequest, match="must contain 'enabled'"):
+        configurations.validate_patch_payload({})
+    with pytest.raises(BadRequest, match="boolean"):
+        configurations.validate_patch_payload({"enabled": None})
+    with pytest.raises(BadRequest):
+        configurations.validate_patch_payload([])
+
+
 @pytest.mark.parametrize(
-    "payload",
+    "value, step",
     [
-        {},
-        {"datastreamId": 2},
-        {"id": 1},
-        {"createdAt": "2026-01-01"},
-        {"scheduleInterval": "1 second"},
-        {"targetDatastream": "derived"},
+        ("PT10M", timedelta(minutes=10)),
+        ("PT1M", timedelta(minutes=1)),
+        (" P1D ", timedelta(days=1)),
+        ("PT0.5S", timedelta(seconds=0.5)),
     ],
 )
-def test_patch_cannot_change_identity_or_old_job_settings(payload):
-    with pytest.raises(BadRequest):
-        configurations.validate_patch_payload(payload, create())
-
-
-def test_switching_to_event_mode_requires_clearing_existing_sample_rules():
-    existing = create(
-        minCoverage=0.8, minObservations=4, maxConsecutiveMissing=1
-    )
-    with pytest.raises(BadRequest, match="completeness"):
-        configurations.validate_patch_payload({"mode": "event"}, existing)
-    updated = configurations.validate_patch_payload(
-        {
-            "mode": "event",
-            "minCoverage": None,
-            "minObservations": None,
-            "maxConsecutiveMissing": None,
-        },
-        existing,
-    )
-    assert updated["mode"] == "event"
-
-
-def test_patch_checks_period_against_unchanged_bound():
-    existing = {
-        "datastreamId": 13,
-        "minInputQuality": 3,
-        "startTime": "2026-01-01T00:00:00+01:00",
-        "endTime": "2026-02-01T00:00:00+01:00",
-    }
-    with pytest.raises(BadRequest, match="before"):
-        configurations.validate_patch_payload(
-            {"startTime": "2026-03-01T00:00:00Z"}, existing
-        )
-    updated = configurations.validate_patch_payload(
-        {"endTime": None}, existing
-    )
-    assert updated["endTime"] is None
-    assert updated["startTime"] == datetime(2025, 12, 31, 23, tzinfo=UTC)
+def test_sampling_frequency_valid(value, step):
+    assert configurations.parse_sampling_frequency(value) == step
 
 
 @pytest.mark.parametrize(
-    "value", ["2026-01-01", "2026-01-01T00:00:00", "bad", 123]
+    "value",
+    [None, 10, "", "P", "PT", "P1M", "P1Y", "PT0M", "10 minutes", "P1DT"],
 )
-def test_processing_dates_need_explicit_timezone(value):
+def test_sampling_frequency_invalid(value):
+    assert configurations.parse_sampling_frequency(value) is None
+
+
+def test_constraint_count():
+    assert configurations.constraint_count(None) == 0
+    assert configurations.constraint_count({}) == 0
+    assert configurations.constraint_count({"constraints": [{}, {}]}) == 2
+    assert (
+        configurations.constraint_count({"constraints": "[{}, {}, {}]"}) == 3
+    )
     with pytest.raises(BadRequest):
-        create(startTime=value)
+        configurations.constraint_count({"constraints": "not json"})
+    with pytest.raises(BadRequest):
+        configurations.constraint_count({"constraints": {"a": 1}})
 
 
 @pytest.mark.parametrize("role", [None, "viewer", "editor", "obs_manager"])
@@ -206,61 +267,17 @@ def test_non_administrators_cannot_manage_configurations(monkeypatch, role):
     configurations.require_administrator({"role": "administrator"})
 
 
-def test_legacy_job_routes_are_not_registered():
+def test_routes():
     from app.v1.api import v1
 
     paths = v1.openapi()["paths"]
-    assert "/Aggregations" in paths
+    assert set(paths["/Aggregations"]) == {"get", "post"}
     assert set(paths["/Aggregations({aggregation_id})"]) == {
         "get",
         "patch",
         "delete",
     }
-    assert not any("AggregationJobs" in path for path in paths)
-
-
-@pytest.mark.parametrize("value", [None, 0, 1, "true", [], {}])
-def test_ignore_quality_requires_a_boolean(value):
-    with pytest.raises(BadRequest):
-        create(ignoreQuality=value)
-    with pytest.raises(BadRequest):
-        configurations.validate_patch_payload(
-            {"ignoreQuality": value}, create()
-        )
-
-
-def test_ignore_quality_can_be_toggled_without_losing_threshold():
-    existing = create(minInputQuality=2, ignoreQuality=True)
-    assert existing["ignoreQuality"] is True
-    assert existing["minInputQuality"] == 2
-    updated = configurations.validate_patch_payload(
-        {"ignoreQuality": False}, existing
+    assert not any(
+        "ProcessingState" in path or "AggregationJobs" in path
+        for path in paths
     )
-    assert updated["ignoreQuality"] is False
-    assert updated["minInputQuality"] == 2
-
-
-def test_reference_datastream_is_optional_and_only_for_event_mode():
-    assert create()["referenceDatastreamId"] is None
-    assert (
-        create(mode="event", referenceDatastreamId=14)["referenceDatastreamId"]
-        == 14
-    )
-    for overrides in (
-        {"referenceDatastreamId": 14},  # sampled
-        {"mode": "event", "referenceDatastreamId": 13},  # itself
-        {"mode": "event", "referenceDatastreamId": 0},
-        {"mode": "event", "referenceDatastreamId": "14"},
-    ):
-        with pytest.raises(BadRequest):
-            create(**overrides)
-
-
-def test_switching_back_to_sampled_requires_clearing_the_reference():
-    existing = create(mode="event", referenceDatastreamId=14)
-    with pytest.raises(BadRequest):
-        configurations.validate_patch_payload({"mode": "sampled"}, existing)
-    patched = configurations.validate_patch_payload(
-        {"mode": "sampled", "referenceDatastreamId": None}, existing
-    )
-    assert patched["referenceDatastreamId"] is None

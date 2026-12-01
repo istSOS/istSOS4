@@ -154,7 +154,7 @@ class AggregateQueryParams:
         function: str = Query(  # not "func": FastAPI passes func= to run_in_threadpool
             None,
             alias="$func",
-            description="Required. Statistic returned as result",
+            description="Required. Statistic returned as result (count = values used by the other statistics)",
             json_schema_extra={"enum": ["sum", "avg", "min", "max", "count"]},
         ),
         interval: str = Query(
@@ -191,7 +191,7 @@ class AggregateQueryParams:
         filter: str = Query(
             None,
             alias="$filter",
-            description="A filter query on phenomenonTime (bucket end), resultTime, result, resultQuality",
+            description="A filter query on phenomenonTime (bucket end, or start with label left), resultTime, result, resultQuality",
         ),
     ):
         self.function = function

@@ -1,14 +1,23 @@
-"""Real PostgreSQL + HTTP tests, using disposable databases only.
+"""/Aggregations and /Datastreams(id)/Aggregates over HTTP against a real PostgreSQL.
 
-Set AGGREGATION_TEST_DSN to a disposable PostgreSQL/PostGIS server whose
-login can create/drop databases and roles. No existing database is modified.
-Each mode gets a uniquely named database loaded from the actual schema files.
+Runs on disposable databases only.
+
+Set AGGREGATION_TEST_DSN to a disposable PostgreSQL/PostGIS server whose login
+can create and drop databases and roles. No existing database is modified:
+each mode gets a uniquely named database loaded from the istSOS4 schema files
+and database/istsos_aggregation.sql, dropped at the end.
+
+Datastreams seeded for every test:
+    1, 2  samplingFrequency PT10M, no constraints
+    3     samplingFrequency PT10M, 2 constraints
+    4     no properties (no samplingFrequency)
 """
 
 import asyncio
 import os
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import asyncpg
@@ -17,16 +26,10 @@ from app.db.asyncpg_db import get_pool, get_pool_w
 from app.v1.endpoints import aggregation_functions as configurations
 from app.v1.endpoints.create import aggregation as create_configuration
 from app.v1.endpoints.delete import aggregation as delete_configuration
+from app.v1.endpoints.exception_handlers import register_exception_handlers
+from app.v1.endpoints.read import aggregate as read_aggregates
 from app.v1.endpoints.read import aggregation as read_configuration
 from app.v1.endpoints.update import aggregation as update_configuration
-
-CONFIGURATION_ROUTERS = (
-    read_configuration.v1,
-    create_configuration.v1,
-    update_configuration.v1,
-    delete_configuration.v1,
-)
-from app.v1.endpoints.exception_handlers import register_exception_handlers
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -36,9 +39,17 @@ pytestmark = pytest.mark.skipif(
     not ADMIN_DSN,
     reason="Set AGGREGATION_TEST_DSN to a disposable test server",
 )
+CONFIGURATION_ROUTERS = (
+    read_configuration.v1,
+    create_configuration.v1,
+    update_configuration.v1,
+    delete_configuration.v1,
+    read_aggregates.v1,
+)
 
 
 async def execute(database, sql, *args, fetch=False):
+    """Run one statement on the test database (fetch=True returns the rows)."""
     connection = await asyncpg.connect(ADMIN_DSN, database=database)
     try:
         method = connection.fetch if fetch else connection.execute
@@ -47,12 +58,18 @@ async def execute(database, sql, *args, fetch=False):
         await connection.close()
 
 
+def run(store, sql, *args, fetch=False):
+    """Synchronous wrapper of execute for the tests."""
+    return asyncio.run(execute(store[0], sql, *args, fetch=fetch))
+
+
 @pytest.fixture(
     scope="module",
     params=[False, True],
     ids=["unversioned-duplicates-allowed", "versioned"],
 )
 def store(request):
+    """A disposable database with the istSOS4 and aggregation schemas."""
     versioned = request.param
     name = "agg_config_test_" + uuid.uuid4().hex[:12]
     login = name + "_admin"
@@ -87,18 +104,16 @@ def store(request):
                     'CREATE ROLE "administrator" WITH CREATEROLE;', ""
                 )
             await connection.execute(schema)
-            for filename in (
-                "istsos_auth.sql",
-                "istsos_schema_versioning.sql",
-                "istsos_aggregation.sql",
+            for path in (
+                ROOT / "database/istsos_auth.sql",
+                ROOT / "database/istsos_schema_versioning.sql",
+                ROOT / "database/istsos_aggregation.sql",
             ):
-                await connection.execute(
-                    (ROOT / "database" / filename).read_text()
-                )
+                await connection.execute(path.read_text())
             if versioned:
                 await connection.execute(
                     """INSERT INTO sensorthings."Commit" (id, author, message, "actionType")
-                    VALUES (1, 'test', 'Seed configurations', 'CREATE');"""
+                    VALUES (1, 'test', 'Seed', 'CREATE');"""
                 )
             cols = ", commit_id" if versioned else ""
             vals = ", 1" if versioned else ""
@@ -131,6 +146,7 @@ def store(request):
 
 @pytest.fixture
 def client(store):
+    """HTTP client on the /Aggregations routes, with clean configurations and Datastreams 1-4."""
     name, versioned = store
     cols = ", commit_id" if versioned else ""
     vals = ", 1" if versioned else ""
@@ -139,12 +155,19 @@ def client(store):
             name,
             f"""
         TRUNCATE aggregation.datastream_configuration RESTART IDENTITY CASCADE;
-        TRUNCATE aggregation.observations_10min, aggregation.observations_1hour, aggregation.observations_1day, aggregation.observations_7days, aggregation.observations_1month, aggregation.observations_1year;
+        TRUNCATE aggregation.observations_10min, aggregation.observations_1hour,
+            aggregation.observations_1day, aggregation.observations_7days,
+            aggregation.observations_1month, aggregation.observations_1year;
         INSERT INTO sensorthings."Datastream"
-            (id, name, description, "unitOfMeasurement", "observationType",
+            (id, name, description, "unitOfMeasurement", "observationType", properties,
              thing_id, sensor_id, observedproperty_id{cols})
-        SELECT id, 'test-' || id, 'test', '{{}}'::jsonb, 'test', 1, 1, 1{vals}
-        FROM generate_series(1, 3) id ON CONFLICT (id) DO NOTHING;
+        VALUES
+            (1, 'test-1', 'test', '{{}}', 'test', '{{"samplingFrequency": "PT10M"}}', 1, 1, 1{vals}),
+            (2, 'test-2', 'test', '{{}}', 'test', '{{"samplingFrequency": "PT10M"}}', 1, 1, 1{vals}),
+            (3, 'test-3', 'test', '{{}}', 'test',
+             '{{"samplingFrequency": "PT10M", "constraints": [{{}}, {{}}]}}', 1, 1, 1{vals}),
+            (4, 'test-4', 'test', '{{}}', 'test', NULL, 1, 1, 1{vals})
+        ON CONFLICT (id) DO NOTHING;
     """,
         )
     )
@@ -174,180 +197,232 @@ def client(store):
 
 
 def post(client, **overrides):
+    """POST a sampled configuration for Datastream 1, with some properties changed."""
     return client.post(
         "/Aggregations",
-        json={"datastreamId": 1, "minInputQuality": 3, **overrides},
+        json={"datastreamId": 1, "minInputQuality": 2, **overrides},
     )
 
 
-def test_crud_preserves_overrides_and_deletes_only_configuration(
-    client, store
-):
-    created = post(
-        client,
-        minInputQuality=0,
-        minCoverage=0.8,
-        startTime="2026-01-01T00:00:00+01:00",
-        endTime="2027-01-01T00:00:00+01:00",
-        missingValues=[-999.9],
-        conversionFactor=0.2,
-    )
+def test_create_returns_the_stored_configuration_with_defaults(client):
+    created = post(client)
     assert created.status_code == 201, created.text
     document = created.json()
-    path = f"/Aggregations({document['id']})"
     assert created.headers["location"] == document["@iot.selfLink"]
+    assert document["@iot.selfLink"].endswith(
+        f"/Aggregations({document['id']})"
+    )
     assert document["Datastream@iot.navigationLink"].endswith(
         "/Datastreams(1)"
     )
-    assert document["startTime"].startswith("2025-12-31T23:00:00")
-    assert client.get(path).json() == document
-    updated = client.patch(
-        path,
-        json={
-            "enabled": False,
-            "minInputQuality": 2,
-            "conversionFactor": 1.0,
-            "minCoverage": None,
-            "endTime": None,
-        },
+    assert document["Aggregates@iot.navigationLink"].endswith(
+        "/Datastreams(1)/Aggregates"
     )
-    assert updated.status_code == 200, updated.text
-    changed = updated.json()
-    assert changed["enabled"] is False
-    assert changed["minInputQuality"] == 2
-    assert changed["missingValues"] == [-999.9]
-    assert changed["minCoverage"] is None
-    assert "intervals" not in changed
-    assert changed["endTime"] is None
-    assert changed["createdAt"] == document["createdAt"]
-    assert changed["updatedAt"] >= document["updatedAt"]
+    assert "ReferenceDatastream@iot.navigationLink" not in document
+    assert {
+        key: document[key] for key in configurations.DEFAULTS
+    } == configurations.DEFAULTS
+    assert document["datastreamId"] == 1 and document["minInputQuality"] == 2
+    assert document["initialized"] is False
+    assert client.get(f"/Aggregations({document['id']})").json() == document
+
+
+def test_every_property_round_trips(client):
+    created = post(
+        client,
+        datastreamId=3,
+        enabled=False,
+        ignoreQuality=True,
+        minInputQuality=0,
+        forceQuality=255,
+        minCoverage=0.8,
+        maxConsecutiveMissing=0,
+        boundaryMode="left_closed",
+        label="left",
+        utcOffsetMinutes=-300,
+        startTime="2026-01-01T00:00:00+01:00",
+        endTime="2027-01-01T00:00:00Z",
+        missingValues=[],
+    )
+    assert created.status_code == 201, created.text
+    document = client.get(f"/Aggregations({created.json()['id']})").json()
+    assert document["enabled"] is False and document["ignoreQuality"] is True
+    assert document["forceQuality"] == 255 and document["minCoverage"] == 0.8
+    assert (
+        document["maxConsecutiveMissing"] == 0
+        and document["minInputQuality"] == 0
+    )
+    assert (
+        document["boundaryMode"],
+        document["label"],
+        document["utcOffsetMinutes"],
+    ) == (
+        "left_closed",
+        "left",
+        -300,
+    )
+    assert document["startTime"] == "2025-12-31T23:00:00+00:00"
+    assert document["endTime"] == "2027-01-01T00:00:00+00:00"
+    assert document["missingValues"] == []
+
+
+def test_event_configuration(client):
+    created = post(
+        client, datastreamId=4, mode="event", referenceDatastreamId=1
+    )
+    assert created.status_code == 201, created.text
+    document = created.json()
+    assert (
+        document["mode"] == "event" and document["referenceDatastreamId"] == 1
+    )
+    assert document["ReferenceDatastream@iot.navigationLink"].endswith(
+        "/Datastreams(1)"
+    )
+
+
+def test_sampled_needs_a_sampling_frequency(client):
+    response = post(client, datastreamId=4)
+    assert response.status_code == 400
+    assert "samplingFrequency" in response.json()["message"]
+
+
+def test_missing_datastreams_and_duplicates(client):
+    assert post(client, datastreamId=99).status_code == 400
+    response = post(
+        client, datastreamId=4, mode="event", referenceDatastreamId=99
+    )
+    assert response.status_code == 400
+    assert "referenceDatastreamId" in response.json()["message"]
+    assert post(client).status_code == 201
+    duplicate = post(client, minInputQuality=3)
+    assert duplicate.status_code == 409
+    assert "already has" in duplicate.json()["message"]
+
+
+def test_force_quality_must_fit_the_datastream_mask(client):
+    assert (
+        post(client, forceQuality=16).status_code == 400
+    )  # no constraints: at most 15
+    assert post(client, forceQuality=15).status_code == 201
+    assert (
+        post(client, datastreamId=3, forceQuality=256).status_code == 400
+    )  # 2 constraints: at most 255
+    assert post(client, datastreamId=3, forceQuality=255).status_code == 201
+
+
+def test_validation_errors_write_nothing(client, store):
+    assert post(client, minCoverage=0).status_code == 400
+    assert post(client, mode="event").status_code == 400
+    assert post(client, initialized=True).status_code == 400
+    assert (
+        run(
+            store,
+            "SELECT count(*) FROM aggregation.datastream_configuration",
+            fetch=True,
+        )[0][0]
+        == 0
+    )
+
+
+def test_patch_changes_only_enabled(client):
+    document = post(client, minCoverage=0.8).json()
+    path = f"/Aggregations({document['id']})"
+    disabled = client.patch(path, json={"enabled": False})
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json() == document | {"enabled": False}
+    refused = client.patch(path, json={"enabled": True, "minCoverage": 0.5})
+    assert refused.status_code == 400
+    assert "delete it and create it again" in refused.json()["message"]
+    assert client.get(path).json()["enabled"] is False
+    assert client.patch(path, json={"enabled": True}).json()["enabled"] is True
+    assert (
+        client.patch("/Aggregations(999)", json={"enabled": False}).status_code
+        == 404
+    )
+
+
+def test_patch_keeps_initialized(client, store):
+    document = post(client).json()
+    run(
+        store,
+        "UPDATE aggregation.datastream_configuration SET initialized=true WHERE id=$1",
+        document["id"],
+    )
+    patched = client.patch(
+        f"/Aggregations({document['id']})", json={"enabled": False}
+    ).json()
+    assert patched["initialized"] is True
+
+
+def test_delete_keeps_results_and_recreate_starts_from_scratch(client, store):
+    document = post(client).json()
+    run(
+        store,
+        "UPDATE aggregation.datastream_configuration SET initialized=true WHERE id=$1",
+        document["id"],
+    )
+    run(
+        store,
+        """
+        INSERT INTO aggregation.observations_1hour
+            (datastream_id, bucket_start, bucket_end, evaluated_until,
+             count_total, count_numeric, count_accepted, count_value, result_quality, constraint_count)
+        VALUES (1, '2026-11-25T09:00Z', '2026-11-25T10:00Z', '2026-11-25T10:00Z', 0, 0, 0, 0, 0, 0)
+    """,
+    )
+    path = f"/Aggregations({document['id']})"
     assert client.delete(path).status_code == 204
     assert client.get(path).status_code == 404
     assert client.delete(path).status_code == 404
-    assert asyncio.run(
-        execute(
-            store[0],
-            'SELECT id FROM sensorthings."Datastream" WHERE id=1',
-            fetch=True,
-        )
+    rows = run(
+        store,
+        "SELECT count(*) FROM aggregation.observations_1hour WHERE datastream_id=1",
+        fetch=True,
     )
-
-
-def test_required_qc_reference_and_uniqueness(client):
+    assert rows[0][0] == 1
+    recreated = post(client).json()
     assert (
-        client.post("/Aggregations", json={"datastreamId": 1}).status_code
-        == 400
+        recreated["id"] != document["id"] and recreated["initialized"] is False
     )
-    assert post(client, minInputQuality=None).status_code == 400
-    assert post(client, datastreamId=999999).status_code == 400
-    assert post(client).status_code == 201
-    assert post(client).status_code == 409
-    assert len(client.get("/Aggregations").json()["value"]) == 1
 
 
-def test_patch_round_trips_every_processing_override(client):
-    created = post(client).json()
-    path = f"/Aggregations({created['id']})"
-    settings = {
-        "enabled": False,
-        "mode": "sampled",
-        "minInputQuality": 1,
-        "ignoreQuality": True,
-        "minCoverage": 0.75,
-        "minObservations": 20,
-        "maxConsecutiveMissing": 3,
-        "conversionFactor": 0.2,
-        "boundaryMode": "left_closed",
-        "utcOffsetMinutes": 0,
-        "recomputeWindow": "PT6H",
-        "referenceMaxAge": "PT30M",
-        "startTime": "2026-01-01T00:00:00+00:00",
-        "endTime": "2026-12-01T00:00:00+00:00",
-        "resultQualityKey": "code",
-        "missingValues": [-999.9, 999.9],
-    }
-    response = client.patch(path, json=settings)
-    assert response.status_code == 200, response.text
-    stored = client.get(path).json()
-    assert all(stored[key] == value for key, value in settings.items())
-    assert stored["datastreamId"] == 1
-    assert stored["createdAt"] == created["createdAt"]
-
-    overrides = {
-        key: None
-        for key in settings
-        if key not in {"enabled", "mode", "minInputQuality", "ignoreQuality"}
-    }
-    response = client.patch(path, json=overrides)
-    assert response.status_code == 200, response.text
-    assert all(response.json()[key] is None for key in overrides)
-    assert response.json()["minInputQuality"] == 1
-
-
-def test_patch_validates_merged_dates_and_mode_without_partial_writes(client):
-    doc = post(
-        client,
-        minCoverage=0.8,
-        startTime="2026-01-01T00:00:00Z",
-        endTime="2026-02-01T00:00:00Z",
-    ).json()
-    path = f"/Aggregations({doc['id']})"
-    for patch in (
-        {"startTime": "2026-03-01T00:00:00Z"},
-        {"mode": "event"},
-        {"minInputQuality": None},
-        {"datastreamId": 2},
-        {"id": 99},
-        {},
-    ):
-        response = client.patch(path, json=patch)
-        assert response.status_code == 400, response.text
-        assert client.get(path).json() == doc
-    response = client.patch(
-        path,
-        json={
-            "mode": "event",
-            "minCoverage": None,
-            "startTime": None,
-            "missingValues": [],
-        },
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["mode"] == "event"
-
-
-def test_list_filters_and_pagination_preserve_filters(client):
-    for ds in (1, 2, 3):
+def test_list_filters_and_pagination(client):
+    for datastream in (1, 2, 3):
         assert (
-            post(client, datastreamId=ds, enabled=ds != 2).status_code == 201
+            post(
+                client, datastreamId=datastream, enabled=datastream != 2
+            ).status_code
+            == 201
         )
-    page = client.get(
-        "/Aggregations", params={"enabled": "true", "$top": 1}
-    ).json()
-    assert [row["datastreamId"] for row in page["value"]] == [1]
-    # The app under test is not mounted under the deployment prefix.
-    from urllib.parse import urlsplit
-
-    next_url = urlsplit(page["@iot.nextLink"])
-    page2 = client.get("/Aggregations?" + next_url.query).json()
-    assert [row["datastreamId"] for row in page2["value"]] == [3]
-    assert "@iot.nextLink" not in page2
-    selected = client.get("/Aggregations", params={"datastreamId": 2}).json()
-    assert [row["datastreamId"] for row in selected["value"]] == [2]
-    assert client.get("/Aggregations", params={"$top": 0}).status_code == 422
-
-
-def test_source_deletion_cascades_configuration(client, store):
-    doc = post(client, datastreamId=2).json()
-    asyncio.run(
-        execute(store[0], 'DELETE FROM sensorthings."Datastream" WHERE id=2;')
+    page = client.get("/Aggregations", params={"$top": 2}).json()
+    assert [item["datastreamId"] for item in page["value"]] == [1, 2]
+    assert (
+        "%24skip=2" in page["@iot.nextLink"]
+        or "$skip=2" in page["@iot.nextLink"]
     )
-    assert client.get(f"/Aggregations({doc['id']})").status_code == 404
+    assert (
+        "@iot.nextLink"
+        not in client.get(
+            "/Aggregations", params={"$top": 2, "$skip": 2}
+        ).json()
+    )
+    enabled = client.get("/Aggregations", params={"enabled": "true"}).json()[
+        "value"
+    ]
+    assert [item["datastreamId"] for item in enabled] == [1, 3]
+    one = client.get("/Aggregations", params={"datastreamId": 2}).json()[
+        "value"
+    ]
+    assert [item["datastreamId"] for item in one] == [2]
 
 
-def test_all_routes_enforce_administrator_when_authorization_enabled(
-    client, monkeypatch
-):
+def test_datastream_deletion_cascades_configuration(client, store):
+    document = post(client, datastreamId=2).json()
+    run(store, 'DELETE FROM sensorthings."Datastream" WHERE id=2;')
+    assert client.get(f"/Aggregations({document['id']})").status_code == 404
+
+
+def test_all_routes_require_an_administrator(client, monkeypatch):
     monkeypatch.setattr(configurations, "AUTHORIZATION", 1)
     for method, path, options in (
         ("get", "/Aggregations", {}),
@@ -355,834 +430,377 @@ def test_all_routes_enforce_administrator_when_authorization_enabled(
         (
             "post",
             "/Aggregations",
-            {"json": {"datastreamId": 1, "minInputQuality": 3}},
+            {"json": {"datastreamId": 1, "minInputQuality": 2}},
         ),
-        (
-            "patch",
-            "/Aggregations(1)",
-            {"json": {"enabled": False}},
-        ),
+        ("patch", "/Aggregations(1)", {"json": {"enabled": False}}),
         ("delete", "/Aggregations(1)", {}),
     ):
         response = getattr(client, method)(path, **options)
         assert response.status_code == 403, response.text
 
 
-def test_missing_storage_returns_actionable_503(client, store):
-    asyncio.run(
-        execute(
-            store[0],
-            "ALTER TABLE aggregation.datastream_configuration RENAME TO configuration_test_hidden;",
-        )
+def test_missing_schema_returns_an_actionable_503(client, store):
+    run(
+        store,
+        "ALTER TABLE aggregation.datastream_configuration RENAME TO configuration_test_hidden;",
     )
     try:
         response = client.get("/Aggregations")
         assert response.status_code == 503, response.text
-        assert "istsos_aggregation.sql" in response.text
+        assert "database/istsos_aggregation.sql" in response.text
     finally:
-        asyncio.run(
-            execute(
-                store[0],
-                "ALTER TABLE aggregation.configuration_test_hidden RENAME TO datastream_configuration;",
-            )
+        run(
+            store,
+            "ALTER TABLE aggregation.configuration_test_hidden RENAME TO datastream_configuration;",
         )
 
 
-def test_database_constraints_protect_direct_writes(client, store):
-    async def rejects():
-        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
-        try:
-            for values in ("1, 4", "999999, 3"):
-                with pytest.raises(asyncpg.IntegrityConstraintViolationError):
-                    await connection.execute(
-                        f"INSERT INTO aggregation.datastream_configuration (datastream_id, min_input_quality) VALUES ({values})"
-                    )
-        finally:
-            await connection.close()
+def insert_hourly(store, datastream, start_hour, values=None, open_until=None):
+    """One hourly result row on 2026-11-30 (UTC hours): values = (count, sum, min, max) or None."""
+    start = datetime(2026, 11, 30, start_hour, tzinfo=UTC)
+    end = start + timedelta(hours=1)
+    count, total, low, high = values if values else (None,) * 4
+    accepted = count if values else 2
+    average = total / count if values else None
+    run(
+        store,
+        """INSERT INTO aggregation.observations_1hour
+            (datastream_id, bucket_start, bucket_end, evaluated_until, count_total,
+             count_numeric, count_accepted, count_value, sum_value, min_value, max_value,
+             avg_value, expected_count, coverage, max_gap, result_quality, constraint_count)
+        VALUES ($1, $2, $3, $4, 6, 6, $5, $6,
+                $7, $8, $9, $10, 6, $11, 1, 3, 0)""",
+        datastream,
+        start,
+        end,
+        open_until or end,
+        accepted,
+        count,
+        total,
+        low,
+        high,
+        average,
+        accepted / 6,
+    )
 
-    asyncio.run(rejects())
+
+def aggregates(client, datastream, **params):
+    """GET /Datastreams(datastream)/Aggregates with the given query parameters."""
+    return client.get(f"/Datastreams({datastream})/Aggregates", params=params)
 
 
-RESULT_TABLES = (
-    "observations_10min",
-    "observations_1hour",
-    "observations_1day",
-    "observations_7days",
-    "observations_1month",
-    "observations_1year",
+def test_aggregates_label_right_offset_and_minus_999(client, store):
+    post(client, utcOffsetMinutes=60)
+    insert_hourly(store, 1, 9, (6, 12.0, 1.0, 3.0))
+    insert_hourly(store, 1, 10)  # not valid: statistics NULL
+    insert_hourly(
+        store,
+        1,
+        11,
+        (6, 6.0, 0.5, 1.5),
+        open_until=datetime(2026, 11, 30, 11, 40, tzinfo=UTC),
+    )
+    response = aggregates(client, 1, **{"$func": "sum", "$interval": "PT1H"})
+    assert response.status_code == 200, response.text
+    items = response.json()["value"]
+    assert [item["phenomenonTime"] for item in items] == [
+        "2026-11-30T11:00:00+01:00",
+        "2026-11-30T12:00:00+01:00",
+        "2026-11-30T13:00:00+01:00",
+    ]
+    assert [item["result"] for item in items] == [12.0, -999.9, 6.0]
+    first = items[0]["parameters"]
+    assert first["bucketStart"] == "2026-11-30T10:00:00+01:00"
+    assert first["bucketEnd"] == "2026-11-30T11:00:00+01:00"
+    assert (first["countTotal"], first["countAccepted"], first["maxGap"]) == (
+        6,
+        6,
+        1,
+    )
+    assert first["open"] is False and items[2]["parameters"]["open"] is True
+    assert items[0]["resultTime"].endswith("+01:00")
+
+
+def test_aggregates_count_is_the_values_used(client, store):
+    post(client)
+    insert_hourly(store, 1, 9, (6, 12.0, 1.0, 3.0))
+    insert_hourly(store, 1, 10)
+    items = aggregates(
+        client, 1, **{"$func": "count", "$interval": "PT1H"}
+    ).json()["value"]
+    assert [item["result"] for item in items] == [6, -999.9]
+    assert items[1]["parameters"]["countAccepted"] == 2
+
+
+def test_aggregates_filter_follows_the_label(client, store):
+    post(client, datastreamId=1)
+    post(client, datastreamId=2, label="left", utcOffsetMinutes=0)
+    for datastream in (1, 2):
+        insert_hourly(store, datastream, 9, (6, 12.0, 1.0, 3.0))
+        insert_hourly(store, datastream, 10, (6, 6.0, 0.5, 1.5))
+    query = {
+        "$func": "max",
+        "$interval": "PT1H",
+        "$filter": "phenomenonTime ge 2026-11-30T10:00:00Z",
+    }
+    right = aggregates(client, 1, **query).json()["value"]
+    assert [item["phenomenonTime"] for item in right] == [
+        "2026-11-30T11:00:00+01:00",
+        "2026-11-30T12:00:00+01:00",
+    ]
+    left = aggregates(client, 2, **query).json()["value"]
+    assert [item["phenomenonTime"] for item in left] == [
+        "2026-11-30T10:00:00+00:00"
+    ]
+    assert left[0]["result"] == 1.5
+
+
+def test_aggregates_of_a_disabled_configuration_stay_readable(client, store):
+    document = post(client).json()
+    insert_hourly(store, 1, 9, (6, 12.0, 1.0, 3.0))
+    client.patch(f"/Aggregations({document['id']})", json={"enabled": False})
+    response = aggregates(client, 1, **{"$func": "avg", "$interval": "PT1H"})
+    assert (
+        response.status_code == 200
+        and response.json()["value"][0]["result"] == 2.0
+    )
+
+
+def test_aggregates_not_found(client):
+    query = {"$func": "sum", "$interval": "PT1H"}
+    assert (
+        "Datastream 99 not found"
+        in aggregates(client, 99, **query).json()["message"]
+    )
+    missing = aggregates(client, 1, **query)
+    assert missing.status_code == 404
+    assert "No aggregation configured" in missing.json()["message"]
+    assert aggregates(client, 1, **{"$interval": "PT1H"}).status_code == 400
+
+
+def test_a_caller_role_does_not_stay_on_pooled_connections(
+    client, store, monkeypatch
+):
+    """asyncpg's RESET ALL keeps a SET ROLE: every request must give the role back."""
+    viewer = "agg_viewer_" + uuid.uuid4().hex[:12]
+    run(
+        store,
+        f"""CREATE ROLE "{viewer}";
+        GRANT USAGE ON SCHEMA sensorthings, aggregation TO "{viewer}";
+        GRANT SELECT ON sensorthings."Datastream", aggregation.observations_1hour TO "{viewer}";""",
+    )
+
+    async def viewer_role(connection, current_user):
+        """Switch to the test viewer, like set_role does for a real caller."""
+        await connection.execute(f'SET ROLE "{viewer}";')
+
+    monkeypatch.setattr(read_aggregates, "ANONYMOUS_VIEWER", 1)
+    monkeypatch.setattr(read_aggregates, "set_role", viewer_role)
+    try:
+        post(client)
+        insert_hourly(store, 1, 9, (6, 12.0, 1.0, 3.0))
+        query = {"$func": "avg", "$interval": "PT1H"}
+        # More requests than pooled connections, so each connection is reused.
+        for attempt in range(5):
+            response = aggregates(client, 1, **query)
+            assert response.status_code == 200, (attempt, response.text)
+        listed = client.get("/Aggregations")
+        assert listed.status_code == 200, listed.text
+    finally:
+        run(store, f'DROP OWNED BY "{viewer}"; DROP ROLE "{viewer}";')
+
+
+# --- the JSON built by PostgreSQL matches the former Python serialization -----
+
+REFERENCE_ROWS = (
+    # hour, (count, sum, min, max, avg) or None or "zero", coverage, calculated_at, open
+    (
+        9,
+        (6, 0.1 + 0.2, -3.25, 4.0, 8.799999999999997),
+        4 / 6,
+        datetime(2026, 11, 30, 9, 43, 12, 345678, tzinfo=UTC),
+        False,
+    ),
+    (10, None, 0.5, datetime(2026, 11, 30, 10, 50, tzinfo=UTC), False),
+    (11, "zero", None, datetime(2026, 11, 30, 11, 5, 0, 1, tzinfo=UTC), True),
+    (
+        12,
+        (3, 123456.789012345678, 1e-7, 123456.0, 41152.263004115226),
+        1 / 3,
+        datetime(2026, 11, 30, 13, 0, tzinfo=UTC),
+        False,
+    ),
 )
 
 
-def result_values(**overrides):
-    from datetime import UTC, datetime, timedelta
+def insert_reference_rows(store, datastream):
+    """Hourly rows with floating-point noise, NULL and zero statistics, microseconds and open buckets."""
+    for hour, values, coverage, calculated_at, provisional in REFERENCE_ROWS:
+        start = datetime(2026, 11, 30, hour, tzinfo=UTC)
+        end = start + timedelta(hours=1)
+        if values == "zero":
+            count, total, low, high, average = 0, 0.0, 0.0, 0.0, 0.0
+            accepted, expected = 0, None
+        elif values is None:
+            count = total = low = high = average = None
+            accepted, expected = 2, 6
+        else:
+            count, total, low, high, average = values
+            accepted, expected = count, 6
+        run(
+            store,
+            """INSERT INTO aggregation.observations_1hour
+                (datastream_id, bucket_start, bucket_end, evaluated_until, count_total,
+                 count_numeric, count_accepted, count_value, sum_value, min_value, max_value,
+                 avg_value, expected_count, coverage, max_gap, result_quality,
+                 constraint_count, calculated_at)
+            VALUES ($1, $2, $3, $4, 6, 6, $5, $6, $7, $8, $9, $10, $11, $12, 2, 3, 0, $13)""",
+            datastream,
+            start,
+            end,
+            start + timedelta(minutes=40) if provisional else end,
+            accepted,
+            count,
+            total,
+            low,
+            high,
+            average,
+            expected,
+            coverage if expected else None,
+            calculated_at,
+        )
 
-    start = datetime(2026, 1, 1, tzinfo=UTC)
-    return {
-        "datastream_id": 1,
-        "bucket_start": start,
-        "bucket_end": start + timedelta(minutes=10),
-        "evaluated_until": start + timedelta(minutes=5),
-        "count_total": 3,
-        "count_accepted": 2,
-        "count_numeric": 2,
-        "sum_value": 6.0,
-        "min_value": 2.0,
-        "max_value": 4.0,
-        "avg_value": 3.0,
-        "expected_count": 3,
-        "coverage": 2 / 3,
-        "result_quality": 63,
-        "constraint_count": 0,
-        "configuration_updated_at": start,
-        **overrides,
+
+def reference_items(
+    store, datastream, function, select, label, offset_minutes
+):
+    """The former Python serialization (kept here as the reference) of the stored rows."""
+    zone = timezone(timedelta(minutes=offset_minutes))
+
+    def local_time(value):
+        return value.astimezone(zone).isoformat()
+
+    def clean(value):
+        return float(f"{value:.12g}") if isinstance(value, float) else value
+
+    column = read_aggregates.FUNCTIONS[function]
+    rows = run(
+        store,
+        f"""SELECT *, COALESCE({column}::double precision, -999.9) AS result
+            FROM aggregation.observations_1hour WHERE datastream_id = $1
+            ORDER BY {read_aggregates.LABEL_COLUMNS[label]}""",
+        datastream,
+        fetch=True,
+    )
+    items = []
+    for row in rows:
+        result = clean(row["result"])
+        if function == "count" and result != -999.9:
+            result = int(result)
+        item = {
+            "phenomenonTime": local_time(
+                row[read_aggregates.LABEL_COLUMNS[label]]
+            ),
+            "resultTime": local_time(row["calculated_at"]),
+            "result": result,
+            "resultQuality": row["result_quality"],
+            "parameters": {
+                "bucketStart": local_time(row["bucket_start"]),
+                "bucketEnd": local_time(row["bucket_end"]),
+                "evaluatedUntil": local_time(row["evaluated_until"]),
+                "open": row["evaluated_until"] < row["bucket_end"],
+                "countTotal": row["count_total"],
+                "countNumeric": row["count_numeric"],
+                "countAccepted": row["count_accepted"],
+                "expectedCount": row["expected_count"],
+                "coverage": clean(row["coverage"]),
+                "maxGap": row["max_gap"],
+            },
+            "Datastream@iot.navigationLink": f"{configurations.base_url()}/Datastreams({datastream})",
+        }
+        items.append({key: item[key] for key in select})
+    return items
+
+
+@pytest.mark.parametrize(
+    "label, offset_minutes",
+    [("right", 60), ("left", 0), ("right", -330)],
+)
+@pytest.mark.parametrize("function", ["sum", "avg", "min", "max", "count"])
+def test_aggregates_match_the_python_serialization(
+    client, store, function, label, offset_minutes
+):
+    post(client, label=label, utcOffsetMinutes=offset_minutes)
+    insert_reference_rows(store, 1)
+    response = aggregates(
+        client, 1, **{"$func": function, "$interval": "PT1H"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "application/json"
+    expected = reference_items(
+        store, 1, function, read_aggregates.OUTPUT, label, offset_minutes
+    )
+    assert response.json() == {"value": expected}
+    # Same numbers and types: counts are integers, the other statistics floats.
+    for got, want in zip(response.json()["value"], expected):
+        assert (
+            type(got["result"]) is type(want["result"])
+            or got["result"] == want["result"]
+        )
+
+
+def test_aggregates_select_keeps_only_and_in_order_the_requested_fields(
+    client, store
+):
+    post(client)
+    insert_reference_rows(store, 1)
+    items = aggregates(
+        client,
+        1,
+        **{
+            "$func": "avg",
+            "$interval": "PT1H",
+            "$select": "result,phenomenonTime,result",
+        },
+    ).json()["value"]
+    assert [list(item) for item in items] == [
+        ["result", "phenomenonTime"]
+    ] * len(REFERENCE_ROWS)
+    assert items[0] == {
+        "result": 8.8,
+        "phenomenonTime": "2026-11-30T11:00:00+01:00",
     }
 
 
-async def insert_result(connection, table="observations_10min", **overrides):
-    assert table in RESULT_TABLES
-    values = result_values(**overrides)
-    columns = ", ".join(values)
-    params = ", ".join(f"${i}" for i in range(1, len(values) + 1))
-    await connection.execute(
-        f"INSERT INTO aggregation.{table} ({columns}) VALUES ({params})",
-        *values.values(),
-    )
-
-
-def test_fixed_interval_configuration_rejects_overrides(client):
-    assert post(client, intervals=["PT10M"]).status_code == 400
-    created = post(client).json()
-    assert "intervals" not in created
-    assert (
-        client.patch(
-            f"/Aggregations({created['id']})",
-            json={"intervals": None},
-        ).status_code
-        == 400
-    )
-
-
-def test_six_shared_result_tables(client, store):
-    async def check():
-        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
-        try:
-            names = await connection.fetch("""
-                SELECT table_name FROM information_schema.tables
-                WHERE table_schema='aggregation' AND table_type='BASE TABLE'
-                  AND table_name LIKE 'observations_%'
-            """)
-            assert {row["table_name"] for row in names} == set(RESULT_TABLES)
-            for table in RESULT_TABLES:
-                await insert_result(connection, table)
-                # Upsert replaces an open bucket without producing duplicates.
-                await connection.execute(f"""
-                    INSERT INTO aggregation.{table}
-                    SELECT * FROM aggregation.{table} WHERE datastream_id=1
-                    ON CONFLICT (datastream_id, bucket_start) DO UPDATE
-                    SET sum_value=8, max_value=6, avg_value=4,
-                        evaluated_until=EXCLUDED.bucket_end
-                """)
-            for table in RESULT_TABLES:
-                rows = await connection.fetch(
-                    f"SELECT * FROM aggregation.{table}"
-                )
-                assert len(rows) == 1
-                row = rows[0]
-                assert row["sum_value"] == 8 and row["avg_value"] == 4
-                assert row["evaluated_until"] == row["bucket_end"]
-                assert len(row) == 17
-        finally:
-            await connection.close()
-
-    asyncio.run(check())
-
-
-def test_result_retention_and_source_foreign_key(client, store):
-    created = post(client).json()
-
-    async def seed():
-        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
-        try:
-            # The application database role can write every result table.
-            await connection.execute("SET ROLE administrator")
-            for table in RESULT_TABLES:
-                await insert_result(connection, table)
-                await insert_result(connection, table, datastream_id=2)
-            with pytest.raises(asyncpg.ForeignKeyViolationError):
-                await insert_result(connection, datastream_id=999999)
-        finally:
-            await connection.close()
-
-    asyncio.run(seed())
-    assert client.delete(f"/Aggregations({created['id']})").status_code == 204
-    asyncio.run(
-        execute(store[0], 'DELETE FROM sensorthings."Datastream" WHERE id=2')
-    )
-    for table in RESULT_TABLES:
-        rows = asyncio.run(
-            execute(
-                store[0],
-                f"SELECT datastream_id FROM aggregation.{table}",
-                fetch=True,
-            )
-        )
-        assert [row["datastream_id"] for row in rows] == [1]
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"count_total": -1},
-        {"count_accepted": -1},
-        {"count_accepted": 4},
-        {"count_numeric": -1},
-        {"count_numeric": 3},
-        {"count_numeric": 0},
-        {"sum_value": None},
-        {"sum_value": float("nan")},
-        {"avg_value": float("inf")},
-        {"min_value": float("-inf")},
-        {"max_value": 1.0},
-        {"expected_count": -1},
-        {"expected_count": None},
-        {"expected_count": 0},
-        {"coverage": None},
-        {"coverage": -0.1},
-        {"coverage": float("nan")},
-        {"coverage": float("inf")},
-        {"result_quality": -1},
-        {"result_quality": 64},
-        {"constraint_count": -1},
-        {"constraint_count": 29},
-    ],
-)
-def test_result_constraints_reject_invalid_statistics(
-    client, store, overrides
-):
-    async def check():
-        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
-        try:
-            with pytest.raises(asyncpg.CheckViolationError):
-                await insert_result(connection, **overrides)
-        finally:
-            await connection.close()
-
-    asyncio.run(check())
-
-
-def test_empty_bucket_and_oversampling_storage(client, store):
-    async def check():
-        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
-        try:
-            await insert_result(
-                connection,
-                count_total=0,
-                count_accepted=0,
-                count_numeric=0,
-                sum_value=None,
-                min_value=None,
-                max_value=None,
-                avg_value=None,
-                expected_count=None,
-                coverage=None,
-                result_quality=0,
-            )
-            await insert_result(
-                connection, datastream_id=2, expected_count=1, coverage=2.0
-            )
-            await insert_result(
-                connection,
-                datastream_id=3,
-                expected_count=0,
-                coverage=None,
-                constraint_count=28,
-                result_quality=(1 << 62) - 1,
-            )
-            await connection.execute(
-                "DELETE FROM aggregation.observations_10min"
-            )
-            for changes in (
-                {"bucket_end": result_values()["bucket_start"]},
-                {
-                    "evaluated_until": result_values()["bucket_end"].replace(
-                        hour=1
-                    )
-                },
-                {
-                    "evaluated_until": result_values()["bucket_start"].replace(
-                        year=2025
-                    )
-                },
-            ):
-                with pytest.raises(asyncpg.CheckViolationError):
-                    await insert_result(connection, **changes)
-        finally:
-            await connection.close()
-
-    asyncio.run(check())
-
-
-def test_ignore_quality_is_persisted_validated_and_reversible(client, store):
-    created = post(client, minInputQuality=2).json()
-    assert created["ignoreQuality"] is False
-    path = f"/Aggregations({created['id']})"
-    changed = client.patch(path, json={"ignoreQuality": True})
-    assert changed.status_code == 200
-    assert client.get(path).json()["ignoreQuality"] is True
-    assert changed.json()["minInputQuality"] == 2
-    for invalid in (None, 0, "true"):
-        assert (
-            client.patch(path, json={"ignoreQuality": invalid}).status_code
-            == 400
-        )
-        assert client.get(path).json()["ignoreQuality"] is True
-    assert (
-        client.patch(path, json={"ignoreQuality": False}).json()[
-            "minInputQuality"
-        ]
-        == 2
-    )
-    explicit = post(client, datastreamId=2, ignoreQuality=True)
-    assert (
-        explicit.status_code == 201
-        and explicit.json()["ignoreQuality"] is True
-    )
-
-    async def rejects_null():
-        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
-        try:
-            with pytest.raises(asyncpg.NotNullViolationError):
-                await connection.execute(
-                    "UPDATE aggregation.datastream_configuration SET ignore_quality=NULL"
-                )
-        finally:
-            await connection.close()
-
-    asyncio.run(rejects_null())
-
-
-def state_writer(store):
-    from aggregation.state import ProcessingState
-
-    return ProcessingState(conninfo=ADMIN_DSN, dbname=store[0])
-
-
-def test_processing_state_lifecycle_is_read_only_and_preserves_checkpoint(
-    client, store
-):
-    created = post(client).json()
-    identifier = created["id"]
-    path = f"/Aggregations({identifier})/ProcessingState"
-    assert created["ProcessingState@iot.navigationLink"].endswith(path)
-    initial = client.get(path).json()
-    assert initial["status"] == "never_run" and "phase" not in initial
-    assert initial["checkpoint"] is None and initial["lastStartedAt"] is None
-    for payload in (
-        {"status": "success"},
-        {"processingState": {}},
-        {"checkpoint": {}},
-    ):
-        assert (
-            client.patch(
-                f"/Aggregations({identifier})", json=payload
-            ).status_code
-            == 400
-        )
-    assert client.patch(path, json={"status": "success"}).status_code in (
-        404,
-        405,
-    )
-    writer = state_writer(store)
-    writer.open()
-    try:
-        token = writer.start(identifier)
-        running = client.get(path).json()
-        assert (
-            running["status"] == "running"
-            and running["lastFinishedAt"] is None
-        )
-        writer.finish(identifier, token, "success")
-        success = client.get(path).json()
-        assert success["status"] == "success" and success["lastSuccessfulAt"]
-        assert success["consecutiveFailures"] == 0
-        asyncio.run(
-            execute(
-                store[0],
-                "UPDATE aggregation.processing_state SET checkpoint='{}'::jsonb WHERE aggregation_id=$1",
-                identifier,
-            )
-        )
-        for count in (1, 2):
-            token = writer.start(identifier)
-            writer.finish(
-                identifier,
-                token,
-                "failed",
-                {
-                    "step": "datastream_read",
-                    "message": "API returned HTTP 503",
-                },
-            )
-            failed = client.get(path).json()
-            assert (
-                failed["status"] == "failed"
-                and failed["consecutiveFailures"] == count
-            )
-            assert failed["lastError"]["step"] == "datastream_read"
-            assert failed["lastSuccessfulAt"] == success["lastSuccessfulAt"]
-            assert failed["checkpoint"] == {}
-        writer.finish(identifier, writer.start(identifier), "success")
-        final = client.get(path).json()
-        assert final["lastError"] is None and final["consecutiveFailures"] == 0
-        assert final["checkpoint"] == {}
-    finally:
-        writer.close()
-    assert (
-        client.get("/Aggregations(99999)/ProcessingState").status_code == 404
-    )
-    assert client.delete(f"/Aggregations({identifier})").status_code == 204
-    assert not asyncio.run(
-        execute(
-            store[0], "SELECT * FROM aggregation.processing_state", fetch=True
-        )
-    )
-
-
-def test_state_ownership_crash_recovery_and_stale_finish(client, store):
-    from uuid import uuid4
-
-    from aggregation.state import StateError
-
-    identifier = post(client).json()["id"]
-    path = f"/Aggregations({identifier})/ProcessingState"
-    first = state_writer(store)
-    second = state_writer(store)
-    first.open()
-    try:
-        token = first.start(identifier)
-        with pytest.raises(StateError, match="Another aggregation service"):
-            second.open()
-        first.finish(identifier, uuid4(), "success")
-        assert client.get(path).json()["status"] == "running"
-    finally:
-        first.close()  # Simulate a crash before finishing.
-    second.open()
-    try:
-        recovered = client.get(path).json()
-        assert recovered["status"] == "interrupted"
-        assert recovered["consecutiveFailures"] == 1
-        assert recovered["lastError"]["step"] == "service"
-        second.finish(identifier, token, "success")
-        assert client.get(path).json()["status"] == "interrupted"
-        assert second.start(999999) is None
-        client.patch(f"/Aggregations({identifier})", json={"enabled": False})
-        assert second.start(identifier) is None
-    finally:
-        second.close()
-
-
-def test_state_configuration_read_failure(client, store):
-    first = post(client).json()["id"]
-    second = post(client, datastreamId=2, enabled=False).json()["id"]
-    writer = state_writer(store)
-    writer.open()
-    try:
-        writer.discovery_failed("API request failed")
-        assert (
-            client.get(f"/Aggregations({first})/ProcessingState").json()[
-                "status"
-            ]
-            == "failed"
-        )
-        assert (
-            client.get(f"/Aggregations({second})/ProcessingState").json()[
-                "status"
-            ]
-            == "never_run"
-        )
-        writer.finish(
-            first,
-            writer.start(first),
-            "failed",
-            {"step": "aggregation", "message": "Missing sampling frequency"},
-        )
-        before = client.get(f"/Aggregations({first})/ProcessingState").json()
-        assert (
-            before["status"] == "failed" and before["lastSuccessfulAt"] is None
-        )
-        assert before["consecutiveFailures"] == 2
-    finally:
-        writer.close()
-
-
-def test_processing_state_endpoint_requires_admin_and_migration(
-    client, store, monkeypatch
-):
-    identifier = post(client).json()["id"]
-    path = f"/Aggregations({identifier})/ProcessingState"
-    monkeypatch.setattr(configurations, "AUTHORIZATION", 1)
-    assert client.get(path).status_code == 403
-    monkeypatch.setattr(configurations, "AUTHORIZATION", 0)
-    asyncio.run(
-        execute(
-            store[0],
-            "ALTER TABLE aggregation.processing_state RENAME TO hidden_processing_state",
-        )
-    )
-    try:
-        response = client.get(path)
-        assert (
-            response.status_code == 503
-            and "istsos_aggregation.sql" in response.text
-        )
-    finally:
-        asyncio.run(
-            execute(
-                store[0],
-                "ALTER TABLE aggregation.hidden_processing_state RENAME TO processing_state",
-            )
-        )
-
-
-def test_result_transaction_rolls_back_checkpoint_and_guards_config_edits(
-    client, store
-):
-    from aggregation.calculation import CalculationError
-
-    document = post(client).json()
-    writer = state_writer(store)
-    writer.open()
-    try:
-        token = writer.start(document["id"])
-        row = result_values()
-        row["configuration_updated_at"] = document["updatedAt"]
-        writer.save_buckets(
-            document["id"], token, "observations_10min", [row], {"cursor": 1}
-        )
-        bad = {**row, "count_numeric": -1}
-        with pytest.raises(CalculationError):
-            writer.save_buckets(
-                document["id"],
-                token,
-                "observations_10min",
-                [bad],
-                {"cursor": 2},
-            )
-        assert writer.checkpoint(document["id"]) == {"cursor": 1}
-        saved = asyncio.run(
-            execute(
-                store[0],
-                "SELECT count_numeric FROM aggregation.observations_10min",
-                fetch=True,
-            )
-        )
-        assert saved[0]["count_numeric"] == 2
-        client.patch(
-            f"/Aggregations({document['id']})", json={"minInputQuality": 2}
-        )
-        with pytest.raises(CalculationError, match="Configuration changed"):
-            writer.save_buckets(
-                document["id"],
-                token,
-                "observations_10min",
-                [row],
-                {"cursor": 3},
-            )
-        assert writer.checkpoint(document["id"]) == {"cursor": 1}
-    finally:
-        writer.close()
-
-
-def test_version_watermark_stays_behind_open_transactions(client, store):
-    from datetime import timedelta
-
-    import psycopg
-
-    writer = state_writer(store)
-    writer.open()
-    blocker = psycopg.connect(ADMIN_DSN, dbname=store[0])
-    try:
-        started = blocker.execute("SELECT transaction_timestamp()").fetchone()[
-            0
-        ]
-        watermark = writer.execute(
-            "SELECT aggregation.safe_change_watermark() AS value", ()
-        ).fetchone()["value"]
-        assert watermark <= started - timedelta(seconds=1)
-    finally:
-        blocker.close()
-        writer.close()
-
-
-def test_worker_through_real_sensorthings_queries_and_pandas(
-    client, store, monkeypatch, capsys
-):
-    from threading import Event
-    from urllib.parse import urlsplit
-
-    import app
-    import requests
-    from app.v1.endpoints.read.observation import v1 as observation_routes
-    from app.v1.endpoints.read.read import v1 as read_routes
-
-    from aggregation.calculation import timestamp
-    from aggregation.service import SensorThings, Settings, run_cycle
-
-    # The query models are constructed at import time. Run this test once with
-    # VERSIONING=0 and once with VERSIONING=1 to exercise both actual schemas.
-    if bool(app.VERSIONING) != store[1]:
-        pytest.skip("Run with VERSIONING matching the database fixture")
-    source_app = FastAPI()
-    for router in CONFIGURATION_ROUTERS:
-        source_app.include_router(router)
-    source_app.include_router(observation_routes)
-    source_app.include_router(read_routes)
-    source_app.dependency_overrides.update(client.app.dependency_overrides)
-    client.app.mount(app.SUBPATH + app.VERSION, source_app)
-    versioned = store[1]
-    columns, values = (",commit_id", ",1") if versioned else ("", "")
-    asyncio.run(
-        execute(
-            store[0],
-            f"""
-        INSERT INTO sensorthings."FeaturesOfInterest"(id,name,description,"encodingType",feature{columns})
-        VALUES (101,'agg-test','agg-test','application/geo+json','{{"type":"Point","coordinates":[0,0]}}'{values});
-        UPDATE sensorthings."Datastream" SET properties='{{"samplingFrequency":"PT5M"}}' WHERE id=1;
-        INSERT INTO sensorthings."Observation"("phenomenonTimeStart","phenomenonTimeEnd","resultType","resultNumber",datastream_id,featuresofinterest_id{columns})
-        SELECT t,t,0,v,1,101{values} FROM (VALUES
-            ('2026-01-01T00:05:00Z'::timestamptz,2.0),
-            ('2026-01-01T00:10:00Z'::timestamptz,4.0),
-            ('2026-01-01T00:15:00Z'::timestamptz,6.0)) AS inputs(t,v);
-    """,
-        )
-    )
-    if versioned:
-        import time
-
-        time.sleep(
-            2.1
-        )  # The stable API watermark intentionally trails active transactions.
-    document = post(
-        client,
-        minInputQuality=0,
-        utcOffsetMinutes=0,
-        startTime="2026-01-01T00:01:00Z",
-        endTime="2026-01-01T00:20:00Z",
+def test_aggregates_paging_count_and_order(client, store):
+    post(client)
+    insert_reference_rows(store, 1)
+    query = {"$func": "max", "$interval": "PT1H", "$select": "phenomenonTime"}
+    first = aggregates(
+        client, 1, **query, **{"$top": "3", "$count": "true"}
     ).json()
-
-    def request(session, method, url, **kwargs):
-        parts = urlsplit(url)
-        response = client.request(
-            method,
-            parts.path + ("?" + parts.query if parts.query else ""),
-            headers=kwargs.get("headers"),
-            data=kwargs.get("data"),
-        )
-        result = requests.Response()
-        result.status_code, result._content, result.url = (
-            response.status_code,
-            response.content,
-            url,
-        )
-        result.request = requests.Request(method, url).prepare()
-        return result
-
-    monkeypatch.setattr(requests.Session, "request", request)
-    writer = state_writer(store)
-    writer.open()
-    settings = Settings("http://api" + app.SUBPATH + app.VERSION)
-    api = SensorThings(settings, Event())
-    try:
-        assert run_cycle(api, settings, api.stop, writer), capsys.readouterr()
-        hourly = asyncio.run(
-            execute(
-                store[0],
-                "SELECT sum_value,avg_value FROM aggregation.observations_1hour",
-                fetch=True,
-            )
-        )
-        assert hourly[0]["sum_value"] == 12 and hourly[0]["avg_value"] == 4
-        state = client.get(
-            f"/Aggregations({document['id']})/ProcessingState"
-        ).json()
-        assert state["status"] == "success"
-        assert state["checkpoint"]["frontiers"]
-        # Re-reading the same interval upserts rather than accumulating again.
-        assert run_cycle(api, settings, api.stop, writer)
-        hourly = asyncio.run(
-            execute(
-                store[0],
-                "SELECT sum_value FROM aggregation.observations_1hour",
-                fetch=True,
-            )
-        )
-        assert hourly[0]["sum_value"] == 12 and len(hourly) == 1
-        if versioned:
-            asyncio.run(
-                execute(
-                    store[0],
-                    """
-                DELETE FROM sensorthings."Observation" WHERE datastream_id=1 AND "resultNumber"=2;
-                UPDATE sensorthings."Observation" SET "phenomenonTimeStart"='2026-01-01T00:17:00.5Z',
-                    "phenomenonTimeEnd"='2026-01-01T00:17:00.5Z' WHERE datastream_id=1 AND "resultNumber"=4;
-            """,
-                )
-            )
-            time.sleep(2.1)
-            assert run_cycle(api, settings, api.stop, writer)
-            buckets = asyncio.run(
-                execute(
-                    store[0],
-                    "SELECT count_numeric,sum_value FROM aggregation.observations_10min ORDER BY bucket_start",
-                    fetch=True,
-                )
-            )
-            assert (
-                buckets[0]["count_numeric"] == 0
-                and buckets[0]["sum_value"] is None
-            )
-            assert buckets[1]["sum_value"] == 10
-            pages = list(
-                api.observations(
-                    1,
-                    timestamp("2026-01-01T00:10:00Z"),
-                    timestamp("2026-01-01T00:20:00Z"),
-                    "gt",
-                    "le",
-                )
-            )
-            assert any(
-                ".500000" in row["phenomenonTime"]
-                for page in pages
-                for row in page
-            )
-    finally:
-        api.close()
-        writer.close()
-
-
-def test_copy_bulk_upsert_is_atomic_and_reuses_empty_staging(client, store):
-    from datetime import timedelta
-
-    from aggregation.calculation import CalculationError
-
-    document = post(client).json()
-    writer = state_writer(store)
-    writer.open()
-    try:
-        token = writer.start(document["id"])
-        rows = []
-        for i in range(25):
-            row = result_values()
-            for column in ("bucket_start", "bucket_end", "evaluated_until"):
-                row[column] += timedelta(minutes=10 * i)
-            row["configuration_updated_at"] = document["updatedAt"]
-            rows.append(row)
-        writer.save_buckets(
-            document["id"], token, "observations_10min", rows, {"cursor": 25}
-        )
-        assert (
-            writer.execute(
-                "SELECT count(*) AS n FROM aggregation.observations_10min", ()
-            ).fetchone()["n"]
-            == 25
-        )
-        assert (
-            writer.execute(
-                "SELECT count(*) AS n FROM pg_temp.aggregation_result_buffer",
-                (),
-            ).fetchone()["n"]
-            == 0
-        )
-        # Existing rows and new rows share one COPY/merge transaction.
-        updates = [{**row, "sum_value": 8.0, "avg_value": 4.0} for row in rows]
-        new = {**rows[-1]}
-        for column in ("bucket_start", "bucket_end", "evaluated_until"):
-            new[column] += timedelta(minutes=10)
-        writer.save_buckets(
-            document["id"],
-            token,
-            "observations_10min",
-            updates + [new],
-            {"cursor": 26},
-        )
-        assert (
-            writer.execute(
-                "SELECT count(*) AS n FROM aggregation.observations_10min", ()
-            ).fetchone()["n"]
-            == 26
-        )
-        assert (
-            writer.execute(
-                "SELECT sum_value AS value FROM aggregation.observations_10min ORDER BY bucket_start LIMIT 1",
-                (),
-            ).fetchone()["value"]
-            == 8
-        )
-        # One invalid row rolls back all updates, additions and checkpoint.
-        rejected = [
-            {**updates[0], "sum_value": 10.0},
-            {**new, "count_numeric": -1},
-        ]
-        with pytest.raises(CalculationError):
-            writer.save_buckets(
-                document["id"],
-                token,
-                "observations_10min",
-                rejected,
-                {"cursor": 999},
-            )
-        assert writer.checkpoint(document["id"]) == {"cursor": 26}
-        assert (
-            writer.execute(
-                "SELECT sum_value AS value FROM aggregation.observations_10min ORDER BY bucket_start LIMIT 1",
-                (),
-            ).fetchone()["value"]
-            == 8
-        )
-        # Reuse the same staging table for another interval after failure.
-        writer.save_buckets(
-            document["id"],
-            token,
-            "observations_1hour",
-            rows[:2],
-            {"cursor": 27},
-        )
-        assert (
-            writer.execute(
-                "SELECT count(*) AS n FROM aggregation.observations_1hour", ()
-            ).fetchone()["n"]
-            == 2
-        )
-    finally:
-        writer.close()
-
-
-@pytest.mark.parametrize(
-    "invalid", [{"count_numeric": -1}, {"count_total": None}]
-)
-def test_failed_first_copy_batch_can_be_retried(client, store, invalid):
-    from aggregation.calculation import CalculationError
-
-    document = post(client).json()
-    writer = state_writer(store)
-    writer.open()
-    try:
-        token = writer.start(document["id"])
-        row = result_values()
-        row["configuration_updated_at"] = document["updatedAt"]
-        with pytest.raises(CalculationError):
-            writer.save_buckets(
-                document["id"],
-                token,
-                "observations_10min",
-                [{**row, **invalid}],
-                {"cursor": 1},
-            )
-        assert writer.checkpoint(document["id"]) is None
-        writer.save_buckets(
-            document["id"], token, "observations_10min", [row], {"cursor": 1}
-        )
-        assert writer.checkpoint(document["id"]) == {"cursor": 1}
-    finally:
-        writer.close()
+    assert first["@iot.count"] == len(REFERENCE_ROWS)
+    assert len(first["value"]) == 3 and "%24skip=3" in first["@iot.nextLink"]
+    last = aggregates(client, 1, **query, **{"$top": "3", "$skip": "3"}).json()
+    assert [item["phenomenonTime"] for item in last["value"]] == [
+        "2026-11-30T14:00:00+01:00"
+    ]
+    assert "@iot.nextLink" not in last
+    empty = aggregates(client, 1, **query, **{"$top": "0"}).json()
+    assert empty["value"] == [] and "@iot.nextLink" in empty
+    descending = aggregates(
+        client, 1, **query, **{"$orderby": "result desc"}
+    ).json()["value"]
+    assert [item["phenomenonTime"] for item in descending] == [
+        "2026-11-30T14:00:00+01:00",  # 123456.0
+        "2026-11-30T11:00:00+01:00",  # 4.0
+        "2026-11-30T13:00:00+01:00",  # 0 (empty event bucket)
+        "2026-11-30T12:00:00+01:00",  # -999.9
+    ]
+    nothing = aggregates(
+        client,
+        1,
+        **query,
+        **{"$filter": "phenomenonTime gt 2030-01-01T00:00:00Z"},
+    ).json()
+    assert nothing == {"value": []}

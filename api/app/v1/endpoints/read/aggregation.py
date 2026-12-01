@@ -1,6 +1,19 @@
-"""Administrator read endpoints for aggregation settings and processing state."""
+# Copyright 2025 SUPSI
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 
-import json
+"""GET /Aggregations and /Aggregations(id): read the aggregation configurations (administrators)."""
+
 from urllib.parse import urlencode
 
 from app.v1.endpoints.aggregation_functions import (
@@ -14,9 +27,7 @@ from app.v1.endpoints.aggregation_functions import (
     serialize_configuration,
     user,
 )
-from app.v1.endpoints.exceptions import ServiceUnavailable
 from fastapi import APIRouter, Path, Query
-from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
 v1 = APIRouter(tags=["Aggregations"])
@@ -33,6 +44,7 @@ async def list_aggregation_configurations(
     current_user=user,
     pool=pool_dependency,
 ):
+    """Configurations ordered by id, optionally filtered by Datastream and enabled."""
     require_administrator(current_user)
     async with pool.acquire() as connection:
         await ensure_configuration_available(connection)
@@ -66,54 +78,9 @@ async def get_aggregation_configuration(
     current_user=user,
     pool=pool_dependency,
 ):
+    """One configuration; 404 if it does not exist."""
     require_administrator(current_user)
     async with pool.acquire() as connection:
         await ensure_configuration_available(connection)
         row = await fetch_configuration(connection, aggregation_id)
     return JSONResponse(content=serialize_configuration(row))
-
-
-@v1.get(
-    "/Aggregations({aggregation_id})/ProcessingState",
-    summary="Read the latest service-managed processing state",
-)
-async def get_processing_state(
-    aggregation_id: int = Path(ge=1, le=MAX_ID),
-    current_user=user,
-    pool=pool_dependency,
-):
-    require_administrator(current_user)
-    async with pool.acquire() as connection:
-        await ensure_configuration_available(connection)
-        await fetch_configuration(connection, aggregation_id)
-        if not await connection.fetchval(
-            "SELECT to_regclass('aggregation.processing_state') IS NOT NULL"
-        ):
-            raise ServiceUnavailable(
-                "Processing-state storage is not installed. Apply database/istsos_aggregation.sql."
-            )
-        row = await connection.fetchrow(
-            "SELECT * FROM aggregation.processing_state WHERE aggregation_id=$1",
-            aggregation_id,
-        )
-        if row is None:
-            raise ServiceUnavailable(
-                "Processing state is missing. Reapply database/istsos_aggregation.sql."
-            )
-    fields = {
-        "aggregationId": "aggregation_id",
-        "status": "status",
-        "runId": "run_id",
-        "lastStartedAt": "last_started_at",
-        "lastFinishedAt": "last_finished_at",
-        "lastSuccessfulAt": "last_successful_at",
-        "lastError": "last_error",
-        "consecutiveFailures": "consecutive_failures",
-        "checkpoint": "checkpoint",
-        "updatedAt": "updated_at",
-    }
-    result = {key: row[column] for key, column in fields.items()}
-    for key in ("lastError", "checkpoint"):
-        if isinstance(result[key], str):
-            result[key] = json.loads(result[key])
-    return JSONResponse(content=jsonable_encoder(result))
