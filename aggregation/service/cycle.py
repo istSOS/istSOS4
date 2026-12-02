@@ -101,6 +101,7 @@ class DatastreamReport:
         default_factory=dict
     )  # interval -> results, test_only only
     error: str | None = None
+    skipped: str | None = None  # why nothing was done (recompute)
     seconds: float = 0.0
 
 
@@ -354,6 +355,19 @@ def process_datastream(
     computed = compute_plan(
         source, datastream_id, plan, settings, domain_start
     )
+    record_results(store, report, plan, computed, test_only)
+    report.seconds = time.monotonic() - started
+    return report
+
+
+def record_results(
+    store: Store,
+    report: DatastreamReport,
+    plan: Plan,
+    computed: dict,
+    test_only: bool,
+) -> None:
+    """Count the planned buckets and write the results (keep them in test_only)."""
     for interval in INTERVALS:
         report.planned[interval] = len(plan.buckets.get(interval, ()))
         results = computed[interval]
@@ -363,10 +377,10 @@ def process_datastream(
             continue
         for index in range(0, len(results), WRITE_BATCH):
             store.upsert_results(
-                datastream_id, interval, results[index : index + WRITE_BATCH]
+                report.datastream_id,
+                interval,
+                results[index : index + WRITE_BATCH],
             )
-    report.seconds = time.monotonic() - started
-    return report
 
 
 def run_cycle(

@@ -31,7 +31,8 @@ observations changed since the previous watermark:
   is `AGGREGATION_LOOKBACK` (default `PT6H`) at every cycle and
   `AGGREGATION_DAILY_LOOKBACK` (default `P7D`) at the first cycle of each day,
   in the UTC offset of the configuration. Older changes need
-  `configure reset`. Deleted observations are not detected in either mode.
+  `service.recompute` (or `configure reset`). Deleted observations are not
+  detected in either mode.
 
 The service logs the mode at startup.
 
@@ -53,6 +54,7 @@ aggregation/
     settings.py        environment variables and API client
     run.py             command: one cycle by hand, or a test run
     configure.py       command: list, remove, reset
+    recompute.py       command: recalculate a period of some Datastreams
     simulate.py        command: fake live observations (development only)
 tests/aggregation/     tests of the service
 ```
@@ -109,7 +111,8 @@ Sampled series, after the first run:
   not final.
 
 "Once a day / a month" is read from `calculated_at` of the current row, in the
-configured offset.
+configured offset. Past months and years are not recalculated after a change
+(for example a historical QC): use `service.recompute`.
 
 Event series: nothing is evaluated after the last observation of the reference
 Datastream (the limit). Buckets from the end of the latest final bucket (the
@@ -207,7 +210,12 @@ python -m service.run                                          # one real cycle
 
 python -m service.configure list                               # watermark, configurations, rows
 python -m service.configure remove --datastream-id 7 --with-results
-python -m service.configure reset --datastream-id 7 [--watermark]
+python -m service.configure reset --datastream-id 7 12 [--watermark]
+python -m service.configure reset --datastreams Ta_CAR,WT_BOL_PTC
+
+python -m service.recompute --datastreams Ta_CAR,WT_BOL_PTC --interval P1M P1Y
+python -m service.recompute --datastream-id 7 --from 2025-01-01 --to 2025-12-31
+python -m service.recompute --all --test-only --show 3
 
 python -m service.simulate --sampled 7 --event 17              # development only
 ```
@@ -217,9 +225,51 @@ python -m service.simulate --sampled 7 --event 17              # development onl
 - `configure remove` deletes the configuration and, with `--with-results`, its
   results.
 - `configure reset` deletes the results and sets `initialized = false`, so the next
-  cycle recalculates the Datastream from the start.
+  cycle recalculates the Datastreams from the start. It takes ids
+  (`--datastream-id`), names (`--datastreams`, separated by spaces or commas) or
+  both, and changes nothing if one of them is unknown or has no configuration.
+- `recompute` recalculates, with an upsert, every bucket that overlaps
+  `[--from, --to)` (see below).
 - `simulate` writes fake observations through the API every 10 minutes, to watch
   the service at work. Use it only on a development instance.
+
+### Manual recalculation
+
+`python -m service.recompute` recalculates a period of some Datastreams
+without touching the watermark or the `initialized` flags, for example the past
+months and years after a historical QC:
+
+- Datastreams: `--datastream-id` (ids), `--datastreams` (names, separated by
+  spaces or commas), both, or `--all` (every enabled configuration). A name not
+  found or a Datastream without configuration is logged and left out.
+- Period: every bucket that overlaps `[--from, --to)` is recalculated as a
+  whole. A date is a whole day in the UTC offset of the configuration (`--to`
+  included); a date and time without offset is in that offset too. Without
+  `--from` the period starts at the domain start, without `--to` it ends at the
+  saved watermark. Buckets are never evaluated past the saved watermark.
+- Intervals: `--interval`, by default those the cycle calculates for each
+  Datastream; an interval it skips (not longer than the samplingFrequency) is
+  an error for that Datastream.
+- A Datastream not yet initialized is skipped: the next cycle calculates it.
+- Each Datastream takes the cycle lock, waiting while a cycle is running, and
+  is committed on its own, so the service keeps running between two of them.
+  `--test-only` writes nothing and takes no lock.
+
+It runs with the image and the variables of the service. With the service
+running, inside its container (on the node where it runs):
+
+```bash
+docker exec -it $(docker ps -q -f name=istsos_aggregation) \
+  python -m service.recompute --datastreams Ta_CAR,WT_BOL_PTC --interval P1M P1Y
+```
+
+With the service stopped, a one-off container with the same image, variables
+and network (an overlay network must be `attachable`):
+
+```bash
+docker run --rm --network <network> --env-file aggregation.env <image> \
+  python -m service.recompute --all --from 2025-01-01
+```
 
 ## Tests
 

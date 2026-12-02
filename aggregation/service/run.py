@@ -40,7 +40,7 @@ import logging
 import sys
 
 from service import settings
-from service.cycle import CycleReport, run_cycle
+from service.cycle import CycleReport, DatastreamReport, run_cycle
 from service.source import Source
 from service.store import Store
 
@@ -52,6 +52,38 @@ def format_number(number) -> str:
         if number is None
         else f"{number:g}" if isinstance(number, float) else str(number)
     )
+
+
+def print_datastream(ds: DatastreamReport, show: int, kind: str = "") -> None:
+    """Print what was done for one Datastream and, in test_only, a sample of its results."""
+    if ds.error:
+        print(f"\ndatastream {ds.datastream_id}: FAILED - {ds.error}")
+        return
+    if ds.skipped:
+        print(f"\ndatastream {ds.datastream_id}: skipped - {ds.skipped}")
+        return
+    kind = kind or ("first run" if ds.initial else "incremental")
+    until = ds.until.isoformat() if ds.until else "nothing to evaluate"
+    print(
+        f"\ndatastream {ds.datastream_id}: {kind}, until {until}, {ds.seconds:.1f} s"
+    )
+    for interval, planned in ds.planned.items():
+        print(
+            f"  {interval:>5}: {planned} buckets planned, {ds.written[interval]} rows"
+        )
+        results = ds.results.get(interval, [])
+        sample = results[:show] + (
+            results[-show:] if len(results) > 2 * show else results[show:]
+        )
+        for r in sample:
+            print(
+                f"         {r.bucket_start.isoformat()} .. {r.bucket_end.isoformat()}"
+                f"{' (provisional)' if r.provisional else ''}: n={r.count_total}/"
+                f"{r.count_accepted} expected={format_number(r.expected_count)} "
+                f"coverage={format_number(r.coverage)} gap={format_number(r.max_gap)} "
+                f"sum={format_number(r.sum_value)} min={format_number(r.min_value)} "
+                f"max={format_number(r.max_value)} avg={format_number(r.avg_value)} q={r.result_quality}"
+            )
 
 
 def print_report(report: CycleReport, show: int) -> None:
@@ -67,31 +99,7 @@ def print_report(report: CycleReport, show: int) -> None:
         f"{' - TEST ONLY, nothing written' if report.test_only else ''}"
     )
     for ds in report.datastreams:
-        if ds.error:
-            print(f"\ndatastream {ds.datastream_id}: FAILED - {ds.error}")
-            continue
-        kind = "first run" if ds.initial else "incremental"
-        until = ds.until.isoformat() if ds.until else "nothing to evaluate"
-        print(
-            f"\ndatastream {ds.datastream_id}: {kind}, until {until}, {ds.seconds:.1f} s"
-        )
-        for interval, planned in ds.planned.items():
-            print(
-                f"  {interval:>5}: {planned} buckets planned, {ds.written[interval]} rows"
-            )
-            results = ds.results.get(interval, [])
-            sample = results[:show] + (
-                results[-show:] if len(results) > 2 * show else results[show:]
-            )
-            for r in sample:
-                print(
-                    f"         {r.bucket_start.isoformat()} .. {r.bucket_end.isoformat()}"
-                    f"{' (provisional)' if r.provisional else ''}: n={r.count_total}/"
-                    f"{r.count_accepted} expected={format_number(r.expected_count)} "
-                    f"coverage={format_number(r.coverage)} gap={format_number(r.max_gap)} "
-                    f"sum={format_number(r.sum_value)} min={format_number(r.min_value)} "
-                    f"max={format_number(r.max_value)} avg={format_number(r.avg_value)} q={r.result_quality}"
-                )
+        print_datastream(ds, show)
     if report.test_only:
         print("\ntest only: watermark not saved")
     else:

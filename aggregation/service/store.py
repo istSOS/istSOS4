@@ -173,6 +173,14 @@ class Store:
         )
         return Configuration.from_row(rows[0]) if rows else None
 
+    def datastream_ids(self, names) -> dict:
+        """{name: id} of the Datastreams with these names (unknown names are left out)."""
+        rows = self.query_rows(
+            'SELECT name, id FROM sensorthings."Datastream" WHERE name = ANY(%s)',
+            (list(names),),
+        )
+        return {row["name"]: row["id"] for row in rows}
+
     def watermark(self) -> datetime | None:
         """Saved global watermark (None before the first successful cycle)."""
         return self.query_rows(
