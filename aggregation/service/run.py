@@ -25,6 +25,9 @@ Environment:
     AGGREGATION_API_PASSWORD
     AGGREGATION_DB_DSN         e.g. host=localhost port=45432 dbname=istsos user=postgres password=***
     AGGREGATION_PAGE_SIZE      observations per API request (default 1000)
+    VERSIONING                 1 when istSOS4 has versioning (default 0)
+    AGGREGATION_LOOKBACK       without versioning: window of every cycle (default PT6H)
+    AGGREGATION_DAILY_LOOKBACK without versioning: window of the first cycle of the day (default P7D)
 
 --test-only reads and calculates everything but writes nothing (no results,
 no watermark). --datastream-id restricts the cycle and needs --test-only.
@@ -129,6 +132,8 @@ def main(argv=None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
         stream=sys.stderr,
     )
+    changes = settings.change_detection()
+    logging.info(settings.describe_changes(changes))
     client = settings.make_client()
     store = Store.connect(settings.database_dsn())
     try:
@@ -137,6 +142,7 @@ def main(argv=None) -> int:
             Source(client, settings.page_size()),
             test_only=args.test_only,
             datastream_ids=args.datastream_id,
+            changes=changes,
         )
     finally:
         store.close()

@@ -177,7 +177,7 @@ class Source:
     def changed_observations(
         self, datastream_id: int, since: datetime, until: datetime
     ) -> list[Observation]:
-        """Observations whose current version was written in (since, until]."""
+        """Observations whose current version was written in (since, until]; needs versioning."""
         return self.read_observations(
             f"Datastream/@iot.id eq {datastream_id} "
             f"and lower(systemTimeValidity) gt {api_time(since)} "

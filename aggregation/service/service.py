@@ -29,6 +29,9 @@ Environment (besides those in settings.py):
     AGGREGATION_RUN_ON_STARTUP   true: also run one cycle as soon as the service starts (default false)
     AGGREGATION_LOG_LEVEL        DEBUG, INFO, WARNING, ERROR (default INFO)
 
+VERSIONING and the windows used without it (AGGREGATION_LOOKBACK,
+AGGREGATION_DAILY_LOOKBACK) are read at startup; the mode is logged.
+
 A failed cycle is only logged: the watermark is not saved, so the next cycle
 covers the same changes. If a cycle lasts longer than the interval, the missed
 times are skipped and the service waits for the next one. SIGTERM or SIGINT
@@ -43,10 +46,11 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 
 from croniter import croniter
 from service import settings
-from service.cycle import CycleReport, run_cycle
+from service.cycle import ChangeDetection, CycleReport, run_cycle
 from service.source import Source
 from service.store import Store
 
@@ -169,14 +173,18 @@ def log_report(report: CycleReport, seconds: float) -> None:
         )
 
 
-def one_cycle() -> None:
+def one_cycle(changes: ChangeDetection) -> None:
     """Run one cycle with a new API client and database connection."""
     started = time.monotonic()
     client = settings.make_client()
     try:
         store = Store.connect(settings.database_dsn())
         try:
-            report = run_cycle(store, Source(client, settings.page_size()))
+            report = run_cycle(
+                store,
+                Source(client, settings.page_size()),
+                changes=changes,
+            )
         finally:
             store.close()
     finally:
@@ -209,9 +217,11 @@ def main() -> int:
         "AGGREGATION_API_URL"
     )  # fail at startup, not at the first cycle
     settings.database_dsn()
+    changes = settings.change_detection()
+    logger.info(settings.describe_changes(changes))
     service = Service(
         schedule,
-        one_cycle,
+        partial(one_cycle, changes),
         run_on_startup=settings.env_flag("AGGREGATION_RUN_ON_STARTUP"),
     )
 

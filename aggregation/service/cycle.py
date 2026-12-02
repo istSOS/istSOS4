@@ -24,6 +24,20 @@ written.
 A Datastream initialized in a cycle whose watermark is not saved reads, at
 the next cycle, the changes since the previous watermark: a part its first
 run already covered, rewritten with the same values by the upsert.
+
+Changes since the previous watermark (ChangeDetection):
+
+with versioning
+    the observations whose current version was written after the previous
+    watermark (lower(systemTimeValidity)): new, late and corrected values of
+    any age.
+without versioning
+    systemTimeValidity does not exist: the observations with phenomenonTime
+    in a window before the previous watermark are read again and their
+    buckets recalculated. The window is short (lookback) at every cycle and
+    long (daily_lookback) at the first cycle of each day, in the fixed offset
+    of the configuration. Changes older than the window need a reset of the
+    Datastream. Deleted observations are not detected (they do not happen).
 """
 
 import bisect
@@ -32,7 +46,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from service.buckets import INTERVALS, intervals_for
+from service.buckets import INTERVALS, fixed_timezone, intervals_for
 from service.calculation import CalculationSettings, calculate_bucket
 from service.planning import (
     Plan,
@@ -52,6 +66,24 @@ READ_SPAN = timedelta(
     days=7
 )  # longest period read in one go (or one bucket, if longer)
 WRITE_BATCH = 2000  # result rows per upsert
+
+
+@dataclass(frozen=True)
+class ChangeDetection:
+    """How a cycle finds the observations changed since the previous watermark."""
+
+    versioning: bool = True
+    lookback: timedelta = timedelta(hours=6)  # every cycle, without versioning
+    daily_lookback: timedelta = timedelta(days=7)  # first cycle of the day
+
+    def __post_init__(self):
+        """Reject windows that are not positive or a daily one shorter than the other."""
+        if self.lookback <= timedelta(0):
+            raise ValueError("lookback must be positive")
+        if self.daily_lookback < self.lookback:
+            raise ValueError(
+                "daily_lookback must not be shorter than lookback"
+            )
 
 
 @dataclass
@@ -118,6 +150,46 @@ def plan_config(config: Configuration, sampling_step=None) -> PlanConfig:
         start_time=config.start_time,
         end_time=config.end_time,
         intervals=intervals_for(config.mode, sampling_step),
+    )
+
+
+def change_window_start(
+    config: Configuration,
+    previous_watermark: datetime,
+    watermark: datetime,
+    changes: ChangeDetection,
+) -> datetime:
+    """Start of the phenomenonTime window read again without versioning.
+
+    daily_lookback when the cycle crosses midnight in the fixed offset of the
+    configuration (also after a cycle that failed: the previous watermark is
+    still the day before), lookback otherwise.
+    """
+    zone = fixed_timezone(config.utc_offset_minutes)
+    new_day = (
+        previous_watermark.astimezone(zone).date()
+        != watermark.astimezone(zone).date()
+    )
+    lookback = changes.daily_lookback if new_day else changes.lookback
+    return previous_watermark - lookback
+
+
+def changed_observations(
+    source: Source,
+    config: Configuration,
+    previous_watermark: datetime,
+    watermark: datetime,
+    changes: ChangeDetection,
+) -> list:
+    """Observations changed since the previous watermark (see ChangeDetection)."""
+    if changes.versioning:
+        return source.changed_observations(
+            config.datastream_id, previous_watermark, watermark
+        )
+    return source.observations(
+        config.datastream_id,
+        change_window_start(config, previous_watermark, watermark, changes),
+        watermark,
     )
 
 
@@ -207,6 +279,7 @@ def process_datastream(
     watermark: datetime,
     previous_watermark: datetime | None,
     test_only: bool,
+    changes: ChangeDetection = ChangeDetection(),
 ) -> DatastreamReport:
     """Plan, calculate and (unless test_only) write one Datastream."""
     started = time.monotonic()
@@ -240,8 +313,8 @@ def process_datastream(
             first_bucket=config.start_time is None,
         )
     else:
-        changed = source.changed_observations(
-            datastream_id, previous_watermark, watermark
+        changed = changed_observations(
+            source, config, previous_watermark, watermark, changes
         )
         if config.mode == "sampled":
             keys = [
@@ -301,6 +374,7 @@ def run_cycle(
     source: Source,
     test_only: bool = False,
     datastream_ids: list[int] | None = None,
+    changes: ChangeDetection = ChangeDetection(),
 ) -> CycleReport:
     """One cycle over the enabled configurations.
 
@@ -308,14 +382,14 @@ def run_cycle(
     manual run) is already running one, the cycle is skipped. test_only writes
     nothing and needs no lock. datastream_ids restricts the cycle to some
     Datastreams; allowed only with test_only, because the global watermark must
-    cover every Datastream.
+    cover every Datastream. changes says how changed observations are found.
     """
     if datastream_ids and not test_only:
         raise ValueError(
             "Restricting the cycle to some Datastreams needs test_only"
         )
     if test_only:
-        return cycle_steps(store, source, test_only, datastream_ids)
+        return cycle_steps(store, source, test_only, datastream_ids, changes)
     if not store.try_lock():
         now = store.database_now()
         previous = store.watermark()
@@ -325,7 +399,7 @@ def run_cycle(
         )
         return CycleReport(now, previous, test_only, skipped=True)
     try:
-        return cycle_steps(store, source, test_only, datastream_ids)
+        return cycle_steps(store, source, test_only, datastream_ids, changes)
     finally:
         store.unlock()
 
@@ -335,6 +409,7 @@ def cycle_steps(
     source: Source,
     test_only: bool,
     datastream_ids: list[int] | None,
+    changes: ChangeDetection = ChangeDetection(),
 ) -> CycleReport:
     """The cycle itself: plan, calculate and write every Datastream (with its initialized flag), then the watermark."""
     watermark = store.database_now()
@@ -359,7 +434,13 @@ def cycle_steps(
     for config in configurations:
         try:
             datastream_report = process_datastream(
-                store, source, config, watermark, previous, test_only
+                store,
+                source,
+                config,
+                watermark,
+                previous,
+                test_only,
+                changes,
             )
             if test_only:
                 store.rollback()

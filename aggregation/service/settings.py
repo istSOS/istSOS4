@@ -25,12 +25,20 @@ creates the istSOS4 API client.
     AGGREGATION_PAGE_SIZE       observations per API request (default 1000)
     AGGREGATION_DB_DSN          e.g. host=localhost port=45432 dbname=istsos user=postgres password=***
                                 (the password can also come from PGPASSWORD, read by libpq)
+    VERSIONING                  1 when istSOS4 has versioning (same variable as the API, default 0)
+    AGGREGATION_LOOKBACK        without versioning: phenomenonTime window read again at
+                                every cycle, ISO 8601 duration (default PT6H)
+    AGGREGATION_DAILY_LOOKBACK  without versioning: window of the first cycle of each
+                                day (default P7D)
 """
 
 import os
 import sys
+from datetime import timedelta
 
 from istsos4_client import Client
+from service.calculation import parse_sampling_frequency
+from service.cycle import ChangeDetection
 
 TRUE_WORDS = ("1", "true", "yes", "on")
 FALSE_WORDS = ("0", "false", "no", "off", "")
@@ -82,6 +90,43 @@ def database_dsn() -> str:
 def page_size() -> int:
     """Observations per API request."""
     return env_int("AGGREGATION_PAGE_SIZE", 1000)
+
+
+def env_duration(name: str, default: str) -> timedelta:
+    """Fixed ISO 8601 duration environment variable (e.g. PT6H, P7D)."""
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        value = default
+    try:
+        return parse_sampling_frequency(value)
+    except ValueError:
+        sys.exit(
+            f"Environment variable {name} must be a fixed ISO 8601 duration, "
+            f"not {value!r}"
+        )
+
+
+def change_detection() -> ChangeDetection:
+    """How changed observations are found: VERSIONING and the windows."""
+    try:
+        return ChangeDetection(
+            versioning=env_flag("VERSIONING"),
+            lookback=env_duration("AGGREGATION_LOOKBACK", "PT6H"),
+            daily_lookback=env_duration("AGGREGATION_DAILY_LOOKBACK", "P7D"),
+        )
+    except ValueError as error:
+        sys.exit(f"Invalid change detection settings: {error}")
+
+
+def describe_changes(changes: ChangeDetection) -> str:
+    """One line for the log: how changed observations are found."""
+    if changes.versioning:
+        return "versioning: changes read through systemTimeValidity"
+    return (
+        "no versioning: phenomenonTime read again over the last "
+        f"{changes.lookback} at every cycle and {changes.daily_lookback} "
+        "at the first cycle of each day"
+    )
 
 
 def make_client() -> Client:

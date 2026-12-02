@@ -15,8 +15,25 @@ at minute 3, 10:03, 10:13, ...).
 - **Results** read through `GET /Datastreams(id)/Aggregates`.
 
 The schema is created by `database/istsos_aggregation.sql`, described in
-`database/README_AGGREGATION.md`. The service needs versioning enabled on
-istSOS4: changes are found through `systemTimeValidity`.
+`database/README_AGGREGATION.md`.
+
+## Changes since the previous cycle
+
+`VERSIONING` (the same variable as the API) tells the service how to find the
+observations changed since the previous watermark:
+
+- **with versioning** (`VERSIONING=1`): the observations whose current version
+  was written after the watermark (`lower(systemTimeValidity)`). New, late and
+  corrected values of any age are seen.
+- **without versioning** (`VERSIONING=0`, default): `systemTimeValidity` does
+  not exist, so the observations with `phenomenonTime` in a window before the
+  previous watermark are read again and their buckets recalculated. The window
+  is `AGGREGATION_LOOKBACK` (default `PT6H`) at every cycle and
+  `AGGREGATION_DAILY_LOOKBACK` (default `P7D`) at the first cycle of each day,
+  in the UTC offset of the configuration. Older changes need
+  `configure reset`. Deleted observations are not detected in either mode.
+
+The service logs the mode at startup.
 
 ## Layout
 
@@ -168,6 +185,9 @@ In development the service runs in `dev_docker-compose.yml`, built from
 | `AGGREGATION_RUN_ON_STARTUP` | 0 | With 1, also run one cycle as soon as the service starts |
 | `AGGREGATION_PAGE_SIZE` | 1000 | Observations per API request |
 | `AGGREGATION_LOG_LEVEL` | INFO | Log level |
+| `VERSIONING` | 0 | 1 when istSOS4 has versioning (same variable as the API) |
+| `AGGREGATION_LOOKBACK` | `PT6H` | Without versioning: window read again at every cycle (fixed ISO 8601 duration) |
+| `AGGREGATION_DAILY_LOOKBACK` | `P7D` | Without versioning: window of the first cycle of each day (not shorter than `AGGREGATION_LOOKBACK`) |
 
 Behaviour of the loop (`service.py`):
 
