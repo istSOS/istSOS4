@@ -1,5 +1,7 @@
 """Tests for the environment helpers."""
 
+from datetime import timedelta
+
 import pytest
 from service import settings
 
@@ -78,3 +80,43 @@ def test_client_logs_in_only_when_auth_is_on(monkeypatch):
     monkeypatch.setenv("AGGREGATION_API_AUTH", "1")
     with pytest.raises(SystemExit):
         settings.make_client()
+
+
+def test_change_detection_defaults(monkeypatch):
+    for name in (
+        "VERSIONING",
+        "AGGREGATION_LOOKBACK",
+        "AGGREGATION_DAILY_LOOKBACK",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    changes = settings.change_detection()
+    assert changes.versioning is False
+    assert changes.lookback == timedelta(hours=6)
+    assert changes.daily_lookback == timedelta(days=7)
+    assert "no versioning" in settings.describe_changes(changes)
+
+
+def test_change_detection_from_the_environment(monkeypatch):
+    monkeypatch.setenv("VERSIONING", "1")
+    monkeypatch.setenv("AGGREGATION_LOOKBACK", "PT12H")
+    monkeypatch.setenv("AGGREGATION_DAILY_LOOKBACK", "P14D")
+    changes = settings.change_detection()
+    assert changes.versioning is True
+    assert changes.lookback == timedelta(hours=12)
+    assert changes.daily_lookback == timedelta(days=14)
+    assert "systemTimeValidity" in settings.describe_changes(changes)
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("AGGREGATION_LOOKBACK", "six hours"),
+        ("AGGREGATION_LOOKBACK", "P1M"),
+        ("AGGREGATION_DAILY_LOOKBACK", "PT1H"),  # shorter than PT6H
+        ("VERSIONING", "maybe"),
+    ],
+)
+def test_change_detection_invalid(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(SystemExit):
+        settings.change_detection()

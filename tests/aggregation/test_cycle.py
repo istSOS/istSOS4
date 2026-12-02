@@ -7,7 +7,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from service.buckets import INTERVALS, Bucket
 from service.calculation import CalculationSettings, Observation
-from service.cycle import compute_plan, read_windows, run_cycle
+from service.cycle import (
+    ChangeDetection,
+    change_window_start,
+    compute_plan,
+    read_windows,
+    run_cycle,
+)
 from service.planning import Plan, RowInfo
 from service.source import DatastreamInfo
 from service.store import Configuration
@@ -220,6 +226,92 @@ def test_second_cycle_is_incremental():
     assert ds.planned["P1M"] == 0  # month already computed today
     assert store.rows[(20, "PT1H", at(12))].sum_value == 99.0
     assert store.committed_watermark == at(12, 15)
+
+
+NO_VERSIONING = ChangeDetection(versioning=False)
+
+
+def correct(source, ds, instant, value):
+    """Change the value of an observation in place, as without versioning."""
+    source.data[ds] = [
+        (
+            (Observation(o.phenomenon_time, value), system_time)
+            if o.phenomenon_time == instant
+            else (o, system_time)
+        )
+        for o, system_time in source.data[ds]
+    ]
+
+
+def test_without_versioning_a_correction_in_the_window_is_recalculated():
+    source = sampled_source()
+    store = FakeStore([config(20)], now=at(12, 5))
+    run_cycle(store, source, changes=NO_VERSIONING)
+    assert store.rows[(20, "PT1H", at(10))].sum_value == 21.0  # 1 + ... + 6
+    correct(source, 20, at(10, 10), 101.0)  # was 1.0
+    store.now = at(12, 15)
+    report = run_cycle(store, source, changes=NO_VERSIONING)
+    assert report.ok and not report.datastreams[0].initial
+    assert store.rows[(20, "PT1H", at(10))].sum_value == 121.0
+
+
+def test_with_versioning_only_new_versions_are_read():
+    source = sampled_source()
+    store = FakeStore([config(20)], now=at(12, 5))
+    run_cycle(store, source)
+    # changed in place, with no new version: the versioned read does not see it
+    correct(source, 20, at(10, 10), 101.0)
+    store.now = at(12, 15)
+    run_cycle(store, source)
+    assert store.rows[(20, "PT1H", at(10))].sum_value == 21.0
+
+
+def test_without_versioning_older_changes_wait_for_the_daily_window():
+    source = sampled_source()
+    store = FakeStore([config(20)], now=at(12, 5))
+    run_cycle(store, source, changes=NO_VERSIONING)
+    correct(source, 20, at(10, 10), 101.0)
+    short = ChangeDetection(
+        versioning=False,
+        lookback=timedelta(hours=1),
+        daily_lookback=timedelta(days=2),
+    )
+    store.now = at(12, 15)
+    run_cycle(store, source, changes=short)  # window from 11:05
+    assert store.rows[(20, "PT1H", at(10))].sum_value == 21.0
+    store.now = at(0, 5, day=26)  # first cycle of the day
+    run_cycle(store, source, changes=short)
+    assert store.rows[(20, "PT1H", at(10))].sum_value == 121.0
+
+
+def test_change_window_follows_the_day_of_the_configuration():
+    changes = ChangeDetection(
+        versioning=False,
+        lookback=timedelta(hours=6),
+        daily_lookback=timedelta(days=7),
+    )
+    previous = at(23, 55)  # 22:55 UTC
+    # same day
+    assert change_window_start(
+        config(1), previous, at(23, 58), changes
+    ) == previous - timedelta(hours=6)
+    # midnight in UTC+1: the daily window
+    assert change_window_start(
+        config(1), previous, at(0, 5, day=26), changes
+    ) == previous - timedelta(days=7)
+    # in UTC the day changes one hour later
+    assert change_window_start(
+        config(1, utc_offset_minutes=0), previous, at(0, 5, day=26), changes
+    ) == previous - timedelta(hours=6)
+
+
+def test_change_detection_rejects_invalid_windows():
+    with pytest.raises(ValueError):
+        ChangeDetection(lookback=timedelta(0))
+    with pytest.raises(ValueError):
+        ChangeDetection(
+            lookback=timedelta(days=1), daily_lookback=timedelta(hours=6)
+        )
 
 
 def test_a_failing_datastream_keeps_the_watermark():
