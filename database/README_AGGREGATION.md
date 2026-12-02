@@ -156,6 +156,10 @@ does what the API does not:
   optionally, its results. Use `--with-results` before creating the configuration
   again after a change of `utc_offset_minutes` or `boundary_mode`, which moves every
   bucket;
-- `reset --datastream-id N [--watermark]`: deletes the results of the Datastream and
-  sets `initialized = false` (the next cycle recalculates it); with `--watermark`
-  also clears the watermark.
+- `reset --datastream-id N ... | --datastreams NAME,... [--watermark]`: deletes the
+  results of the Datastreams and sets `initialized = false` (the next cycle
+  recalculates them); with `--watermark` also clears the watermark.
+
+`python -m service.recompute` recalculates a period of some Datastreams (for
+example past months and years after a historical QC) without a reset: see
+`aggregation/README.md`.
