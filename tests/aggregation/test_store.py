@@ -90,6 +90,16 @@ def test_configuration_round_trip(store, datastream_id):
     assert store.configuration(datastream_id).initialized
 
 
+def test_datastream_ids_by_name(store, datastream_id):
+    name = store.query_rows(
+        'SELECT name FROM sensorthings."Datastream" WHERE id = %s',
+        (datastream_id,),
+    )[0]["name"]
+    assert store.datastream_ids([name, "NO_SUCH_NAME"]) == {
+        name: datastream_id
+    }
+
+
 def test_watermark(store):
     store.save_watermark(at(10))
     assert store.watermark() == at(10)

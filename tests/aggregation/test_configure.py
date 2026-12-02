@@ -20,6 +20,11 @@ def test_commands():
         "remove", "--datastream-id", "7", "--with-results"
     ).with_results
     assert parse("reset", "--datastream-id", "7", "--watermark").watermark
+    reset = parse(
+        "reset", "--datastream-id", "7", "12", "--datastreams", "Ta_CAR,RH_CAR"
+    )
+    assert reset.datastream_id == [7, 12]
+    assert reset.datastreams == ["Ta_CAR,RH_CAR"]
     with pytest.raises(SystemExit):
         parse("add", "--datastream-id", "7", "--min-input-quality", "0")
 
@@ -103,3 +108,34 @@ def test_delete_results_in_a_range(store, datastream_id):
     )
     assert deleted == {"P1D": 2}  # buckets of 21 and 22
     assert store.result_counts(datastream_id)["P1D"] == 2
+
+
+@needs_db
+def test_reset_by_name_and_refusal(store, datastream_id, capsys):
+    name = store.query_rows(
+        'SELECT name FROM sensorthings."Datastream" WHERE id = %s',
+        (datastream_id,),
+    )[0]["name"]
+    store.query_rows(
+        "INSERT INTO aggregation.datastream_configuration (datastream_id, min_input_quality) "
+        "VALUES (%s, 0) RETURNING id",
+        (datastream_id,),
+    )
+    store.mark_initialized([datastream_id])
+    bucket = Bucket(
+        datetime(2026, 11, 25, 10, tzinfo=CET),
+        datetime(2026, 11, 25, 11, tzinfo=CET),
+    )
+    store.upsert_results(datastream_id, "PT1H", [result(bucket)])
+
+    # an unknown name: nothing is reset
+    assert (
+        run(parse("reset", "--datastreams", f"{name},NO_SUCH_NAME"), store)
+        == 1
+    )
+    assert "NO_SUCH_NAME: Datastream not found" in capsys.readouterr().err
+    assert store.result_counts(datastream_id)["PT1H"] == 1
+
+    assert run(parse("reset", "--datastreams", name), store) == 0
+    assert store.result_counts(datastream_id)["PT1H"] == 0
+    assert not store.configuration(datastream_id).initialized
