@@ -137,6 +137,8 @@ Besides the primary key, each table has an index on `(datastream_id, bucket_end)
 `(datastream_id, lower("systemTimeValidity"))` serves the incremental reads of the
 service (observations changed after the watermark). It is created only when
 versioning is enabled, the only case in which `systemTimeValidity` exists.
+Without versioning the service reads a `phenomenonTime` window again, served by
+the existing index `idx_observation_datastream_id_phtime`.
 
 ## Permissions
 
