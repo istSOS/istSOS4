@@ -9,9 +9,8 @@ docker run --rm --entrypoint python \
 from types import SimpleNamespace
 
 import pandas as pd
-import requests
-
 import qc
+import requests
 
 DATASTREAM = SimpleNamespace(iot_id=5, name="ds")
 OVERLAP = pd.Timedelta(60, "s")
@@ -59,6 +58,23 @@ assert pd.Timestamp(mark) > pd.Timestamp(MARK)
 mark, starts, _ = update(Server(), MARK)
 assert starts == [] and pd.Timestamp(mark) > pd.Timestamp(MARK)
 
+# The istSOS2 human review codes reach check_datastream.
+seen = {}
+qc.check_datastream = lambda client, ds, start, end, **kwargs: seen.update(
+    kwargs
+)
+qc.update(
+    Server(),
+    DATASTREAM,
+    None,
+    OVERLAP,
+    None,
+    frozenset({320, 330}),
+    frozenset({310}),
+)
+assert seen["human_passed"] == {320, 330}, seen
+assert seen["human_failed"] == {310}, seen
+
 # A link the API built from HOSTNAME goes to ISTSOS4_URL instead.
 sent = []
 qc.HTTPAdapter.send = lambda self, request, **_: sent.append(request.url)
@@ -66,6 +82,8 @@ link = "http://localhost:8018/istsos4/v1.1/Datastreams?$top=2&$skip=2"
 qc.Rebase(
     "http://localhost:8018/istsos4/v1.1", "http://api:5000/istsos4/v1.1"
 ).send(requests.Request("GET", link).prepare())
-assert sent == ["http://api:5000/istsos4/v1.1/Datastreams?$top=2&$skip=2"], sent
+assert sent == [
+    "http://api:5000/istsos4/v1.1/Datastreams?$top=2&$skip=2"
+], sent
 
 print("ok")

@@ -64,6 +64,17 @@ whole file, and restart the service.
 Edited constraints apply to new observations only. Run qc_historical for the
 rest.
 
+## Human review
+
+As in [qc_historical](../../jobs/qc_historical/README.md#human-review-and-istsos2-codes):
+the human review pair of the current mask is kept, so a re-check does not
+erase it, and an observation that still holds an istSOS2 quality code gets
+`11` for the codes in `QC_ISTSOS2_HUMAN_PASSED` and `10` for those in
+`QC_ISTSOS2_HUMAN_FAILED`. This matters on data imported from istSOS2 that
+qc_historical has not checked yet: without the codes the service would
+overwrite them on its first run of the datastream. With the SUPSI istSOS2:
+`QC_ISTSOS2_HUMAN_PASSED=320,321,330` and `QC_ISTSOS2_HUMAN_FAILED=310`.
+
 ## Parameters
 
 | `.env` | Default | |
@@ -75,6 +86,8 @@ rest.
 | `QC_OVERLAP_SECONDS` | `60` | look-back on `resultTime` |
 | `QC_DATASTREAMS` | empty: all | names, comma-separated |
 | `QC_EXCLUDE_DATASTREAMS` | empty: none | names, comma-separated |
+| `QC_ISTSOS2_HUMAN_PASSED` | empty: none | istSOS2 quality codes that set the human review to `11` |
+| `QC_ISTSOS2_HUMAN_FAILED` | empty: none | istSOS2 quality codes that set the human review to `10` |
 
 `HOSTNAME`, `SUBPATH` and `VERSION` come from the istSOS settings.
 

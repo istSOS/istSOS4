@@ -7,6 +7,11 @@ stamped before it but committed after. resultTime is the arrival time, also
 set again when a result is edited; QC's resultQuality PATCHes leave it, so
 they don't come back. The first run of a datastream checks all of it. One
 watermark per datastream is kept in STATE_FILE.
+
+Human review as in qc_historical: kept from the current mask, and set from
+the istSOS2 quality codes in ISTSOS2_HUMAN_PASSED / ISTSOS2_HUMAN_FAILED on
+observations that still hold one (for example data imported from istSOS2
+that qc_historical has not checked yet).
 """
 
 import json
@@ -15,9 +20,8 @@ import time
 
 import pandas as pd
 from istsos4_client import Client, Datastream, Observation
+from qc_historical import check_datastream, parse_codes
 from requests.adapters import HTTPAdapter
-
-from qc_historical import check_datastream
 
 
 class Rebase(HTTPAdapter):
@@ -29,21 +33,33 @@ class Rebase(HTTPAdapter):
         self.public, self.url = public, url
 
     def send(self, request, **kwargs):
-        request.url = self.url + request.url[len(self.public):]
+        request.url = self.url + request.url[len(self.public) :]
         return super().send(request, **kwargs)
 
 
 def first_time(client, filter):
     """phenomenonTime of the earliest observation of the query, None if
     none."""
-    for o in client.iter_list(Observation, filter=filter,
-                              orderby="phenomenonTime",
-                              select="phenomenonTime", top=1):
+    for o in client.iter_list(
+        Observation,
+        filter=filter,
+        orderby="phenomenonTime",
+        select="phenomenonTime",
+        top=1,
+    ):
         return pd.to_datetime(o.phenomenon_time, utc=True)
     return None
 
 
-def update(client, datastream, mark, overlap, commit_message):
+def update(
+    client,
+    datastream,
+    mark,
+    overlap,
+    commit_message,
+    human_passed=frozenset(),
+    human_failed=frozenset(),
+):
     """Check what is new in the datastream since mark (None: all of it).
     Return the next mark, an ISO timestamp."""
     # ponytail: the container's clock as watermark against the writers'
@@ -54,12 +70,22 @@ def update(client, datastream, mark, overlap, commit_message):
         # index (datastream_id, "resultTime"): see database/README.md for
         # databases created before it
         since = (pd.Timestamp(mark) - overlap).isoformat()
-        start = first_time(client, f"Datastream/id eq {datastream.iot_id} "
-                                   f"and resultTime gt {since}")
+        start = first_time(
+            client,
+            f"Datastream/id eq {datastream.iot_id} "
+            f"and resultTime gt {since}",
+        )
         if start is None:  # nothing new
             return now.isoformat()
-    check_datastream(client, datastream, start, None,
-                     commit_message=commit_message)
+    check_datastream(
+        client,
+        datastream,
+        start,
+        None,
+        commit_message=commit_message,
+        human_passed=human_passed,
+        human_failed=human_failed,
+    )
     return now.isoformat()
 
 
@@ -98,14 +124,24 @@ def main():
         [p.strip() for p in os.getenv(key, "").split(",") if p.strip()]
         for key in ("DATASTREAMS", "EXCLUDE_DATASTREAMS")
     ]
+    human_passed = parse_codes("ISTSOS2_HUMAN_PASSED")
+    human_failed = parse_codes("ISTSOS2_HUMAN_FAILED")
+    if human_passed & human_failed:
+        raise ValueError(
+            "ISTSOS2_HUMAN_PASSED and ISTSOS2_HUMAN_FAILED " "share codes"
+        )
     path = os.getenv("STATE_FILE", "/data/state.json")
     try:
         with open(path) as f:
             state = json.load(f)
     except FileNotFoundError:
         state = {}
-    print(f"qc: every {interval / 60:g} min, "
-          f"{len(state)} datastreams in {path}")
+    print(
+        f"qc: every {interval / 60:g} min, "
+        f"{len(state)} datastreams in {path}, istSOS2 human review "
+        f"passed {sorted(human_passed) or 'none'} "
+        f"failed {sorted(human_failed) or 'none'}"
+    )
 
     while True:
         started = time.monotonic()
@@ -119,8 +155,15 @@ def main():
                     continue
                 key = str(datastream.iot_id)
                 try:  # a datastream that fails keeps its mark: next run again
-                    mark = update(client, datastream, state.get(key),
-                                  overlap, commit_message)
+                    mark = update(
+                        client,
+                        datastream,
+                        state.get(key),
+                        overlap,
+                        commit_message,
+                        human_passed,
+                        human_failed,
+                    )
                 except Exception as error:
                     print(f"ERROR {datastream.name}: {error!r}")
                     continue
