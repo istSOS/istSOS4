@@ -420,7 +420,7 @@ BEGIN
             REFERENCES sensorthings."ObservationGroup"(id) ON DELETE CASCADE,
 
         "observation_id" BIGINT NOT NULL
-            REFERENCES sensorthings."Observation"(id, "phenomenonTime") ON DELETE CASCADE,
+            REFERENCES sensorthings."Observation"(id) ON DELETE CASCADE,
 
         CONSTRAINT observationgroup_observation_unique UNIQUE ("observationgroup_id", "observation_id")
         );
@@ -459,12 +459,12 @@ BEGIN
         "properties" jsonb DEFAULT NULL,
 
         "subject_id" BIGINT NOT NULL
-            REFERENCES sensorthings."Observation"(id, "phenomenonTime")
+            REFERENCES sensorthings."Observation"(id)
             ON DELETE CASCADE,
 
         "object_id" BIGINT
-            REFERENCES sensorthings."Observation"(id, "phenomenonTime")
-            ON DELETE SET NULL,
+            REFERENCES sensorthings."Observation"(id)
+            ON DELETE CASCADE,
 
         "externalResource" TEXT
         );
