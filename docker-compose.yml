@@ -73,7 +73,7 @@ services:
       - istsos4-network
 
   aggregation:
-    image: ghcr.io/istsos/istsos4/aggregation:aggregation-test
+    image: ghcr.io/istsos/istsos4/aggregation:0.1
     container_name: istsos4-aggregation
     depends_on:
       database:
@@ -168,6 +168,8 @@ services:
       OVERLAP_SECONDS: ${QC_OVERLAP_SECONDS:-60}
       DATASTREAMS: ${QC_DATASTREAMS:-}
       EXCLUDE_DATASTREAMS: ${QC_EXCLUDE_DATASTREAMS:-}
+      ISTSOS2_HUMAN_PASSED: ${QC_ISTSOS2_HUMAN_PASSED:-}
+      ISTSOS2_HUMAN_FAILED: ${QC_ISTSOS2_HUMAN_FAILED:-}
     volumes:
       - v-istsos4-qc-data:/data
     networks:
