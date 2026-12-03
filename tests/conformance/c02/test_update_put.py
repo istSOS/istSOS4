@@ -206,3 +206,36 @@ def test_put_optional_property_reset(client, unique_name, cleanup):
         "req/create-update-delete/update-entity-put: PUT without 'properties' must reset "
         f"it to null/absent (full replace semantics); got {props!r}"
     )
+
+
+# ===========================================================================
+# UPDATE 12 – PUT non-existent entity → 404
+#   req/create-update-delete/update-entity-put
+# ===========================================================================
+
+
+@pytest.mark.c02
+@pytest.mark.parametrize(
+    "collection, body",
+    [
+        ("Things", {"name": "ghost"}),
+        ("Locations", {"name": "ghost"}),
+        ("HistoricalLocations", {}),
+        ("Sensors", {"name": "ghost"}),
+        ("ObservedProperties", {"name": "ghost"}),
+        ("Datastreams", {"name": "ghost"}),
+        ("FeaturesOfInterest", {"name": "ghost"}),
+        ("Observations", {"result": 0}),
+    ],
+)
+def test_put_nonexistent_incomplete_body(client, collection, body):
+    """req/create-update-delete/update-entity-put — PUT non-existent entity → 404.
+
+    The entity does not exist, so the answer is 404 even when the body misses
+    mandatory properties (nothing to replace, same as PATCH).
+    """
+    resp = client.put(f"{collection}(999999999)", json=body)
+    assert resp.status_code == 404, (
+        f"PUT on non-existent {collection} with an incomplete body must "
+        f"return 404, got {resp.status_code}: {resp.text[:300]}"
+    )
