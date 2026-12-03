@@ -77,7 +77,6 @@ SELECT_MAPPING = {
     "resultTime": "result_time",
     "resultQuality": "result_quality",
     "validTime": "valid_time",
-<<<<<<< HEAD
     "displayName": "display_name",
     "authId": "auth_id",
     "attributionText": "attribution_text",
@@ -88,9 +87,7 @@ SELECT_MAPPING = {
     "endTime": "end_time",
     "dataQuality": "data_quality",
     "externalResource": "external_resource",
-=======
     "systemTimeValidity": "system_time_validity",
->>>>>>> origin/main
 }
 
 
@@ -208,6 +205,84 @@ class FilterVisitor(visitor.NodeVisitor):
     ) -> Callable[[ClauseElement, ClauseElement], BinaryExpression]:
         return lambda a, b: a.in_(b)
 
+    @staticmethod
+    def temporal_bound(column, bound):
+        """Resolve one bound of a temporal column's storage representation."""
+        table_name = getattr(getattr(column, "table", None), "name", None)
+        column_name = getattr(column, "name", None)
+
+        if column_name == "phenomenonTimeStart" and table_name in {
+            "Observation",
+            "Observation_traveltime",
+        }:
+            if bound == "lower":
+                return column
+            return column.table.c["phenomenonTimeEnd"]
+
+        if column_name == "resultTime" and table_name in {
+            "Observation",
+            "Observation_traveltime",
+        }:
+            return column
+
+        if isinstance(getattr(column, "type", None), TSTZRANGE):
+            return getattr(functions.func, bound)(column)
+
+        raise ex.ArgumentTypeException(
+            bound,
+            "datetime range field",
+            getattr(column, "name", type(column).__name__),
+        )
+
+    @classmethod
+    def phenomenon_time_bounds(cls, column):
+        """Return normalised start/end expressions for phenomenonTime."""
+        table_name = getattr(getattr(column, "table", None), "name", None)
+        column_name = getattr(column, "name", None)
+
+        is_datastream_range = (
+            column_name == "phenomenonTime"
+            and table_name in {"Datastream", "Datastream_traveltime"}
+        )
+        is_observation_bounds = (
+            column_name == "phenomenonTimeStart"
+            and table_name in {"Observation", "Observation_traveltime"}
+        )
+
+        if is_datastream_range or is_observation_bounds:
+            return (
+                cls.temporal_bound(column, "lower"),
+                cls.temporal_bound(column, "upper"),
+            )
+
+        return None
+
+    @staticmethod
+    def compare_phenomenon_time(bounds, instant, op):
+        """Compare a temporal interval with an instant.
+
+        Equality means that the instant is contained in the closed interval.
+        Ordering comparisons require the whole interval to be on the requested
+        side of the instant: gt/ge use the start, lt/le use the end.
+        """
+        start, end = bounds
+        op_name = getattr(op, "__name__", "")
+
+        if op_name == "eq":
+            return and_(start <= instant, end >= instant)
+        if op_name == "ne":
+            return operator.invert(and_(start <= instant, end >= instant))
+        if op_name == "gt":
+            return start > instant
+        if op_name == "ge":
+            return start >= instant
+        if op_name == "lt":
+            return end < instant
+        if op_name == "le":
+            return end <= instant
+
+        return None
+
     def visit_List(self, node: ast.List) -> list:
         return [self.visit(n) for n in node.val]
 
@@ -254,8 +329,6 @@ class FilterVisitor(visitor.NodeVisitor):
         same attribute. Returns None when `segment` is not a navigation property
         on `model` (i.e. it is a column).
         """
-        # Deferred import: breaks the sta2rest <-> visitors <-> filter_visitor
-        # import cycle that a module-level import would create.
         from .sta2rest import STA2REST
 
         attr_name = STA2REST.ENTITY_MAPPING.get(segment, segment)
@@ -287,8 +360,6 @@ class FilterVisitor(visitor.NodeVisitor):
         return column
 
     def visit_Attribute(self, node: ast.Attribute) -> ColumnClause:
-        # Flatten the navigation path into ordered segments, e.g.
-        # Datastreams/Sensor/id -> ["Datastreams", "Sensor", "id"].
         attributes = []
         owner = node.owner
         while not isinstance(owner, ast.Identifier):
@@ -296,12 +367,6 @@ class FilterVisitor(visitor.NodeVisitor):
             owner = owner.owner
         segments = [owner.name] + attributes[::-1] + [node.attr]
 
-        # Walk the leading relationship hops, emitting one JOIN per hop, until a
-        # segment is no longer a navigation property. SensorThings allows direct
-        # multi-hop traversal in $filter (e.g.
-        # Things?$filter=Datastreams/Sensor/id eq 1) without any()/all(), so
-        # every relationship segment is joined. The final segment is always the
-        # column, hence the `len(segments) - 1` bound.
         model = globals()[self.root_model]
         index = 0
         while index < len(segments) - 1:
@@ -314,8 +379,6 @@ class FilterVisitor(visitor.NodeVisitor):
             model = inspect(rel_attr).property.mapper.class_
             index += 1
 
-        # Remaining segments are a column on the reached entity plus an optional
-        # JSON sub-path.
         return self.resolve_path_column(model, segments[index:])
 
     def visit_BinOp(self, node: ast.BinOp) -> Any:
@@ -346,10 +409,6 @@ class FilterVisitor(visitor.NodeVisitor):
         return op(left, right)
 
     def visit_UnaryOp(self, node: ast.UnaryOp) -> ClauseElement:
-        # req/request-data/built-in-filter-operations: apply the unary operator
-        # (logical `not` -> SQL NOT, arithmetic `-` -> negation) to its operand.
-        # Without this, UnaryOp nodes fell through to generic_visit which
-        # returned None, so `not (...)` produced an empty/always-false filter.
         operand = self.visit(node.operand)
         op = self.visit(node.op)
         return op(operand)
@@ -371,7 +430,7 @@ class FilterVisitor(visitor.NodeVisitor):
                 else:
                     expression = left.op("@>")(
                         functions.func.timestamptz(right)
-                    )
+                    ) & ~functions.func.upper_inc(left)
                 if op_name == "ne":
                     return operator.invert(expression)
                 return expression
@@ -387,6 +446,34 @@ class FilterVisitor(visitor.NodeVisitor):
                 "systemTimeValidity",
                 "eq/ne or lower(systemTimeValidity)/upper(systemTimeValidity)",
             )
+
+        left_phenomenon_bounds = self.phenomenon_time_bounds(left)
+        right_phenomenon_bounds = self.phenomenon_time_bounds(right)
+
+        if left_phenomenon_bounds and isinstance(node.right, ast.Null):
+            return op(left, right)
+
+        if right_phenomenon_bounds and isinstance(node.left, ast.Null):
+            return op(left, right)
+
+        if left_phenomenon_bounds and not right_phenomenon_bounds:
+            return self.compare_phenomenon_time(
+                left_phenomenon_bounds, right, op
+            )
+
+        if right_phenomenon_bounds and not left_phenomenon_bounds:
+            reverse_op = {
+                "eq": operator.eq,
+                "ne": operator.ne,
+                "gt": operator.lt,
+                "ge": operator.le,
+                "lt": operator.gt,
+                "le": operator.ge,
+            }.get(getattr(op, "__name__", ""))
+            if reverse_op is not None:
+                return self.compare_phenomenon_time(
+                    right_phenomenon_bounds, left, reverse_op
+                )
 
         if isinstance(node.left, ast.Attribute) and not isinstance(
             node.right, ast.Attribute
@@ -453,109 +540,68 @@ class FilterVisitor(visitor.NodeVisitor):
     ####################################################################################
 
     def func_lower(self, field: ast._Node) -> ClauseElement:
-        column = self.visit(field)
-        table_name = getattr(getattr(column, "table", None), "name", None)
-
-        if (
-            getattr(column, "name", None) == "phenomenonTimeStart"
-            and table_name in {"Observation", "Observation_traveltime"}
-        ):
-            return column
-        if (
-            getattr(column, "name", None) == "resultTime"
-            and table_name in {"Observation", "Observation_traveltime"}
-        ):
-            return column
-        if isinstance(getattr(column, "type", None), TSTZRANGE):
-            return functions.func.lower(column)
-
-        raise ex.ArgumentTypeException(
-            "lower",
-            "datetime range field",
-            getattr(column, "name", type(column).__name__),
-        )
+        return self.temporal_bound(self.visit(field), "lower")
 
     def func_upper(self, field: ast._Node) -> ClauseElement:
-        column = self.visit(field)
-        table_name = getattr(getattr(column, "table", None), "name", None)
-
-        if (
-            getattr(column, "name", None) == "phenomenonTimeStart"
-            and table_name in {"Observation", "Observation_traveltime"}
-        ):
-            return column.table.c["phenomenonTimeEnd"]
-        if (
-            getattr(column, "name", None) == "resultTime"
-            and table_name in {"Observation", "Observation_traveltime"}
-        ):
-            return column
-        if isinstance(getattr(column, "type", None), TSTZRANGE):
-            return functions.func.upper(column)
-
-        raise ex.ArgumentTypeException(
-            "upper",
-            "datetime range field",
-            getattr(column, "name", type(column).__name__),
-        )
+        return self.temporal_bound(self.visit(field), "upper")
 
     ####################################################################################
     # String Functions
     ####################################################################################
 
-    def _substr_function(
-        self, field: ast._Node, substr: ast._Node, func: str
-    ) -> ClauseElement:
-        identifier = self.visit(field)
-        substring = self.visit(substr)
-        op = getattr(identifier, func)
+    LIKE_WILDCARDS = {
+        "contains": ("%", "%"),
+        "startswith": ("", "%"),
+        "endswith": ("%", ""),
+    }
 
-        return op(substring)
+    def result_field(self, node: ast._Node) -> Any:
+        if isinstance(node, ast.Identifier) and node.name == "result":
+            return getattr(globals()[self.root_model], "result_string")
+        return node
+
+    def like_function(
+        self, field: Any, substr: Any, func: str
+    ) -> ClauseElement:
+        identifier = (
+            self.visit(field) if isinstance(field, ast._Node) else field
+        )
+
+        if isinstance(substr, ast.String):
+            return getattr(identifier, func)(substr.py_val, autoescape=True)
+
+        pattern = (
+            self.visit(substr) if isinstance(substr, ast._Node) else substr
+        )
+        for char in ("/", "%", "_"):
+            pattern = functions.func.replace(pattern, char, "/" + char)
+        prefix, suffix = self.LIKE_WILDCARDS[func]
+        if prefix:
+            pattern = literal(prefix).concat(pattern)
+        if suffix:
+            pattern = pattern.concat(suffix)
+        return identifier.like(pattern, escape="/")
 
     def func_substringof(
         self, substr: ast._Node, field: ast._Node
     ) -> ClauseElement:
-        if isinstance(substr, ast.Identifier) and substr.name == "result":
-            identifier = getattr(globals()[self.root_model], "result_string")
-            return self.visit(field).contains(identifier)
-        if isinstance(field, ast.Identifier) and field.name == "result":
-            identifier = getattr(globals()[self.root_model], "result_string")
-            return identifier.contains(self.visit(substr))
-        # conformance: req/request-data/built-in-query-functions — substringof
-        # OData/STA Table 23 semantics: substringof(p0, p1) means "p1 contains
-        # p0", i.e. the SECOND argument (field/haystack) must contain the FIRST
-        # (substr/needle). This emits p1 LIKE '%' || p0 || '%' through the same
-        # .contains() machinery used by startswith/endswith. The previous code
-        # swapped the operands (built "needle LIKE %haystack%"), so a valid
-        # substring matched only on equality and otherwise returned [].
-        return self._substr_function(field, substr, "contains")
+        return self.like_function(
+            self.result_field(field), self.result_field(substr), "contains"
+        )
 
     def func_endswith(
         self, field: ast._Node, substr: ast._Node
     ) -> ClauseElement:
-        if isinstance(field, ast.Identifier) and field.name == "result":
-            identifier = getattr(globals()[self.root_model], "result_string")
-            return identifier.endswith(self.visit(substr))
-        if isinstance(substr, ast.Identifier) and substr.name == "result":
-            identifier = getattr(globals()[self.root_model], "result_string")
-            return self.visit(field).endswith(identifier)
-        if isinstance(field, ast.Identifier):
-            return self._substr_function(field, substr, "endswith")
-        if isinstance(substr, ast.Identifier):
-            return self._substr_function(substr, field, "endswith")
+        return self.like_function(
+            self.result_field(field), self.result_field(substr), "endswith"
+        )
 
     def func_startswith(
         self, field: ast._Node, substr: ast._Node
     ) -> ClauseElement:
-        if isinstance(field, ast.Identifier) and field.name == "result":
-            identifier = getattr(globals()[self.root_model], "result_string")
-            return identifier.startswith(self.visit(substr))
-        if isinstance(substr, ast.Identifier) and substr.name == "result":
-            identifier = getattr(globals()[self.root_model], "result_string")
-            return self.visit(field).startswith(identifier)
-        if isinstance(field, ast.Identifier):
-            return self._substr_function(field, substr, "startswith")
-        if isinstance(substr, ast.Identifier):
-            return self._substr_function(substr, field, "startswith")
+        return self.like_function(
+            self.result_field(field), self.result_field(substr), "startswith"
+        )
 
     def func_length(self, arg: ast._Node) -> functions.Function:
         if isinstance(arg, ast.Identifier) and arg.name == "result":
@@ -731,7 +777,7 @@ class FilterVisitor(visitor.NodeVisitor):
             WKTElement(geography.val, srid=EPSG),
         )
 
-    def _geo_argument(self, arg: ast._Node):
+    def geo_argument(self, arg: ast._Node):
         """Resolve a geospatial-function argument to a column or geometry.
 
         conformance: req/request-data/built-in-query-functions — a geo.* function
@@ -751,9 +797,7 @@ class FilterVisitor(visitor.NodeVisitor):
         return self.visit(arg)
 
     def func_geolength(self, field: ast._Node) -> functions.Function:
-        # conformance: req/request-data/built-in-query-functions — geo.length
-        # accepts either a geometry property or a geography literal argument.
-        return functions.func.ST_Length(self._geo_argument(field))
+        return functions.func.ST_Length(self.geo_argument(field))
 
     def func_geointersects(
         self, field: ast.Identifier, geography: ast.Geography

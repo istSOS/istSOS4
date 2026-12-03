@@ -1,0 +1,14 @@
+tests
+sql
+conftest.py
+pytest.ini
+requirements-test.txt
+design.md
+*.md
+**/__pycache__
+**/*.pyc
+.pytest_cache
+*.egg-info
+build
+dist
+.env

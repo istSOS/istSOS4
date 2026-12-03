@@ -16,21 +16,19 @@ from app import (
     AUTHORIZATION,
     NETWORK,
     POSTGRES_PORT_WRITE,
-    VERSIONING,
     STAPLUS,
+    VERSIONING,
 )
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.utils.utils import validate_payload_keys
-from app.v1.endpoints.functions import set_role
-import asyncpg
-from asyncpg.exceptions import InsufficientPrivilegeError
-from fastapi import APIRouter, Body, Depends, Header, Request, status
-from fastapi.responses import JSONResponse, Response
 from app.v1.endpoints.error_response import error_response
+from app.v1.endpoints.exceptions import BadRequest
+from app.v1.endpoints.functions import set_role
+from fastapi import APIRouter, Depends, Header, Request, status
+from fastapi.responses import Response
 
 from .functions import check_id_exists, set_commit, update_datastream_entity
-from .json_patch import apply_json_patch_to_entity, normalize_patch_body
-from .put import handle_put_replace, request_body_openapi_example
+from .put import build_put_payload, parse_body, request_body_openapi_example
 
 v1 = APIRouter()
 
@@ -71,11 +69,6 @@ ALLOWED_KEYS = [
     "Observations",
 ]
 
-# conformance: NETWORK extension — the "Network" relation is a mandatory
-# Datastream association that exists exactly when the NETWORK extension is
-# enabled (NETWORK=1), independent of AUTHORIZATION. Gating it on AUTHORIZATION
-# wrongly rejected "Network" under NETWORK=1/AUTHORIZATION=0 with
-# "Invalid keys in payload: Network".
 if NETWORK:
     ALLOWED_KEYS.append("Network")
 
@@ -94,96 +87,56 @@ if STAPLUS:
 )
 async def update_datastream(
     datastream_id: int,
-    payload=Depends(normalize_patch_body),
+    payload=Depends(parse_body),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    try:
-        if not datastream_id:
-            raise Exception("Datastream ID not provided")
+    if not datastream_id:
+        raise BadRequest("Datastream ID not provided")
 
-        async with pool.acquire() as connection:
-            async with connection.transaction():
-                if current_user is not None:
-                    await set_role(connection, current_user)
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            if current_user is not None:
+                await set_role(connection, current_user)
 
-                if not await check_id_exists(
-                    connection, "Datastream", datastream_id
-                ):
-                    if current_user is not None:
-                        await connection.execute("RESET ROLE;")
-
-                    return error_response(
-                        status.HTTP_404_NOT_FOUND, "Datastream not found."
-                    )
-
-                # req/create-update-delete/update-entity-jsonpatch: resolve an
-                # RFC 6902 array body into a merge dict; dict bodies pass through.
-                payload = await apply_json_patch_to_entity(
-                    connection, "Datastream", datastream_id, payload
-                )
-
-                if not payload:
-                    if current_user is not None:
-                        await connection.execute("RESET ROLE;")
-                    return Response(status_code=status.HTTP_200_OK)
-
-                validate_payload_keys(payload, ALLOWED_KEYS)
-
-                commit_id = await set_commit(
-                    connection,
-                    commit_message,
-                    current_user,
-                )
-                if commit_id is not None:
-                    payload["commit_id"] = commit_id
-
-                await update_datastream_entity(
-                    connection,
-                    datastream_id,
-                    payload,
-                )
-
+            if not await check_id_exists(
+                connection, "Datastream", datastream_id
+            ):
                 if current_user is not None:
                     await connection.execute("RESET ROLE;")
 
-        return Response(status_code=status.HTTP_200_OK)
-    except InsufficientPrivilegeError:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content={
-                "code": 401,
-                "type": "error",
-                "message": "Insufficient privileges.",
-            },
-        )
-    except (asyncpg.PostgresConnectionError, asyncpg.TooManyConnectionsError):
-        # conformance: req/request-data/status-code — DB unavailable is 503 (mirror read.py), not 400
-        return error_response(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "Database temporarily unavailable",
-        )
-    except ValueError as e:
-        return error_response(status.HTTP_400_BAD_REQUEST, str(e))
-    except asyncpg.ForeignKeyViolationError:
-        # conformance: bad @iot.id reference is a client error (400); controlled msg, no raw PG text
-        return error_response(
-            status.HTTP_400_BAD_REQUEST, "Referenced entity does not exist."
-        )
-    except Exception:
-        # conformance: req/request-data/status-code — internal errors are 500, not 400 (no stacktrace)
-        return error_response(
-            status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error"
-        )
+                return error_response(
+                    status.HTTP_404_NOT_FOUND, "Datastream not found."
+                )
+
+            if not payload:
+                if current_user is not None:
+                    await connection.execute("RESET ROLE;")
+                return Response(status_code=status.HTTP_200_OK)
+
+            validate_payload_keys(payload, ALLOWED_KEYS)
+
+            commit_id = await set_commit(
+                connection,
+                commit_message,
+                current_user,
+            )
+            if commit_id is not None:
+                payload["commit_id"] = commit_id
+
+            await update_datastream_entity(
+                connection,
+                datastream_id,
+                payload,
+            )
+
+            if current_user is not None:
+                await connection.execute("RESET ROLE;")
+
+    return Response(status_code=status.HTTP_200_OK)
 
 
-# conformance: req/create-update-delete/update-entity-put — mandatory Datastream
-# properties (also NOT NULL in the schema). observedArea / phenomenonTime /
-# resultTime / properties are optional and reset to null when a PUT omits them.
-# The mandatory relations (Thing, Sensor, ObservedProperty[, Network]) and the
-# Observations collection are left untouched when absent so the existing,
-# required links are not orphaned.
 REQUIRED_PUT_KEYS = [
     "name",
     "description",
@@ -214,17 +167,13 @@ async def replace_datastream(
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    # conformance: req/create-update-delete/update-entity-put (18-088 §10.3)
-    return await handle_put_replace(
-        pool=pool,
-        request=request,
-        entity_db_name="Datastream",
-        not_found_message="Datastream not found.",
-        entity_id=datastream_id,
+    payload = build_put_payload(
+        await parse_body(request), REQUIRED_PUT_KEYS, OPTIONAL_PUT_KEYS
+    )
+    return await update_datastream(
+        datastream_id,
+        payload,
         commit_message=commit_message,
         current_user=current_user,
-        allowed_keys=ALLOWED_KEYS,
-        required_keys=REQUIRED_PUT_KEYS,
-        optional_keys=OPTIONAL_PUT_KEYS,
-        update_entity_fn=update_datastream_entity,
+        pool=pool,
     )

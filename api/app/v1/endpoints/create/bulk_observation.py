@@ -12,21 +12,36 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+
+import json
+
 from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.oauth import get_current_user
-from app.utils.utils import safe_parse_datetime
-from app.v1.endpoints.functions import set_role
-import asyncpg
-from asyncpg.exceptions import InsufficientPrivilegeError
+from app.utils.utils import (
+    coerce_result,
+    get_result_type_and_column,
+    safe_parse_datetime,
+)
+from app.v1.endpoints.delete.filtered_delete_observation import (
+    delete_observations_by_ids,
+)
+from app.v1.endpoints.exceptions import BadRequest
+from app.v1.endpoints.functions import (
+    get_observation_type,
+    set_role,
+    update_datastream_time_ranges,
+)
 from asyncpg.types import Range
-from fastapi import APIRouter, Body, Depends, Header, status
-from fastapi.responses import JSONResponse, Response
-from app.v1.endpoints.error_response import error_response
+from fastapi import APIRouter, Body, Depends, Header, Query, status
+from fastapi.responses import Response
 
 from .functions import create_entity, set_commit, update_datastream_last_foi_id
 
 v1 = APIRouter()
+
+RESULT_COLUMNS = ["resultNumber", "resultBoolean", "resultString", "resultJSON"]
+
 
 user = Header(default=None, include_in_schema=False)
 message = Header(default=None, alias="commit-message", include_in_schema=False)
@@ -81,103 +96,68 @@ PAYLOAD_EXAMPLE = [
     status_code=status.HTTP_201_CREATED,
 )
 async def bulk_observations(
-    payload: list = Body(example=PAYLOAD_EXAMPLE),
+    payload: list = Body(examples=[PAYLOAD_EXAMPLE]),
+    force: bool = Query(False),
     commit_message=message,
     current_user=user,
     pgpool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    try:
-        async with pgpool.acquire() as conn:
-            async with conn.transaction():
-                if current_user is not None:
-                    await set_role(conn, current_user)
+    async with pgpool.acquire() as conn:
+        async with conn.transaction():
+            if current_user is not None:
+                await set_role(conn, current_user)
 
-                try:
-                    commit_id = await set_commit(
-                        conn, commit_message, current_user
+            commit_id = await set_commit(conn, commit_message, current_user)
+
+            for observation_set in payload:
+                datastream_id = observation_set.get("Datastream", {}).get(
+                    "@iot.id"
+                )
+                components = observation_set.get("components", [])
+                data_array = observation_set.get("dataArray", [])
+
+                if not datastream_id:
+                    raise ValueError("Missing 'datastream_id' in Datastream.")
+
+                # Check that at least phenomenonTime and result are present
+                if (
+                    "phenomenonTime" not in components
+                    or "result" not in components
+                ):
+                    raise ValueError(
+                        "Missing required properties 'phenomenonTime' or 'result' in components."
                     )
-                except InsufficientPrivilegeError:
-                    return JSONResponse(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        content={
-                            "code": 403,
-                            "type": "error",
-                            "message": "Insufficient privileges.",
-                        },
+                if "featureOfInterest" in components:
+                    raise ValueError(
+                        "This method does not support 'featureOfInterest' in components. It will support in future."
                     )
 
-                for observation_set in payload:
-                    datastream_id = observation_set.get("Datastream", {}).get(
-                        "@iot.id"
-                    )
-                    components = observation_set.get("components", [])
-                    data_array = observation_set.get("dataArray", [])
+                foi_id = await get_foi_id(
+                    datastream_id, conn, commit_id=commit_id
+                )
+                await insertBulkObservation(
+                    data_array,
+                    conn,
+                    foi_id,
+                    datastream_id=datastream_id,
+                    components=components,
+                    commit_id=commit_id,
+                    force=force,
+                )
 
-                    if not datastream_id:
-                        return error_response(status.HTTP_400_BAD_REQUEST, "Missing 'datastream_id' in Datastream.")
-
-                    # Check that at least phenomenonTime and result are present
-                    if (
-                        "phenomenonTime" not in components
-                        or "result" not in components
-                    ):
-                        return error_response(status.HTTP_400_BAD_REQUEST, "Missing required properties 'phenomenonTime' or 'result' in components.")
-                    if "featureOfInterest" in components:
-                        return error_response(status.HTTP_400_BAD_REQUEST, "This method does not support 'featureOfInterest' in components. It will support in future.")
-                    try:
-                        foi_id = await get_foi_id(
-                            datastream_id, conn, commit_id=commit_id
-                        )
-                        await insertBulkObservation(
-                            data_array,
-                            conn,
-                            foi_id,
-                            datastream_id=datastream_id,
-                            components=components,
-                            commit_id=commit_id,
-                        )
-                    except InsufficientPrivilegeError:
-                        return JSONResponse(
-                            status_code=status.HTTP_403_FORBIDDEN,
-                            content={
-                                "code": 403,
-                                "type": "error",
-                                "message": "Insufficient privileges.",
-                            },
-                        )
-                    except (asyncpg.PostgresConnectionError, asyncpg.TooManyConnectionsError):
-                        # conformance: req/request-data/status-code — DB unavailable is 503 (mirror read.py), not 400
-                        return error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Database temporarily unavailable")
-                    except ValueError as e:
-                        if current_user is not None:
-                            await conn.execute("RESET ROLE;")
-                        return error_response(status.HTTP_400_BAD_REQUEST, str(e))
-                    except asyncpg.ForeignKeyViolationError:
-                        # conformance: bad @iot.id reference is a client error (400); controlled msg, no raw PG text
-                        return error_response(status.HTTP_400_BAD_REQUEST, "Referenced entity does not exist.")
-                    except Exception:
-                        # conformance: req/request-data/status-code — internal errors are 500, not 400 (no stacktrace)
-                        return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
-
-                if current_user is not None:
-                    await conn.execute("RESET ROLE;")
-        return Response(status_code=status.HTTP_201_CREATED)
-
-    except (asyncpg.PostgresConnectionError, asyncpg.TooManyConnectionsError):
-        # conformance: req/request-data/status-code — DB unavailable is 503 (mirror read.py), not 400
-        return error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Database temporarily unavailable")
-    except ValueError as e:
-        return error_response(status.HTTP_400_BAD_REQUEST, str(e))
-    except asyncpg.ForeignKeyViolationError:
-        # conformance: bad @iot.id reference is a client error (400); controlled msg, no raw PG text
-        return error_response(status.HTTP_400_BAD_REQUEST, "Referenced entity does not exist.")
-    except Exception:
-        # conformance: req/request-data/status-code — internal errors are 500, not 400 (no stacktrace)
-        return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
+            if current_user is not None:
+                await conn.execute("RESET ROLE;")
+    return Response(status_code=status.HTTP_201_CREATED)
 
 
 async def insertBulkObservation(
-    payload, conn, foi_id, datastream_id, components=None, commit_id=None
+    payload,
+    conn,
+    foi_id,
+    datastream_id,
+    components=None,
+    commit_id=None,
+    force=False,
 ):
     """
     Inserts observation data into the database.
@@ -195,34 +175,30 @@ async def insertBulkObservation(
     """
 
     async with conn.transaction():
-        result_time_idx = -1
-        if components:
-            result_idx = components.index("result")
-            ph_idx = components.index("phenomenonTime")
-            if "resultTime" in components:
-                result_time_idx = components.index("resultTime")
-            if isinstance(payload[0][result_idx], str):
-                result_type = 3
-                observation_type = "resultString"
-            elif isinstance(payload[0][result_idx], bool):
-                result_type = 1
-                observation_type = "resultBoolean"
-            elif isinstance(payload[0][result_idx], dict):
-                result_type = 2
-                observation_type = "resultJSON"
-            else:
-                result_type = 0
-                observation_type = "resultNumber"
-        else:
-            result_type = 0
-            observation_type = "resultNumber"
-            ph_idx = 0
+        result_idx = components.index("result")
+        row_components = [c for c in components if c != "result"]
+        ph_idx = row_components.index("phenomenonTime")
+        result_time_idx = (
+            row_components.index("resultTime")
+            if "resultTime" in row_components
+            else -1
+        )
+        datastream_observation_type = await get_observation_type(
+            conn, datastream_id
+        )
 
         data = []
         ph_min_start = None
         ph_max_end = None
         rt_interval = None
         for obs in payload:
+            result_type, values, columns = get_result_type_and_column(
+                coerce_result(obs.pop(result_idx), datastream_observation_type)
+            )
+            result = dict(zip(columns, values))
+            if result["resultJSON"] is not None:
+                result["resultJSON"] = json.dumps(result["resultJSON"])
+
             if result_time_idx > -1:
                 obs[result_time_idx] = safe_parse_datetime(
                     obs[result_time_idx]
@@ -258,69 +234,29 @@ async def insertBulkObservation(
             ):
                 ph_max_end = ph_end
 
-            default_obs = [result_type, datastream_id, foi_id]
+            default_obs = [result[column] for column in RESULT_COLUMNS] + [
+                result_type,
+                datastream_id,
+                foi_id,
+            ]
 
             if (VERSIONING or AUTHORIZATION) and commit_id is not None:
                 default_obs.append(commit_id)
 
             data.append(obs + default_obs)
 
-        observation_types = [
-            ot
-            for ot in [
-                "resultNumber",
-                "resultBoolean",
-                "resultString",
-                "resultJSON",
-            ]
-            if ot != observation_type
-        ]
-        cols = observation_types + [
+        row_components[ph_idx : ph_idx + 1] = [
             "phenomenonTimeStart",
             "phenomenonTimeEnd",
-            observation_type,
-            "resultType",
-            "datastream_id",
-            "featuresofinterest_id",
         ]
-
-        if components:
-            idx = 0
-            for c in components:
-                if c == "result":
-                    components[idx] = observation_type
-                idx += 1
-
-            ph_components_idx = components.index("phenomenonTime")
-            components[ph_components_idx : ph_components_idx + 1] = [
-                "phenomenonTimeStart",
-                "phenomenonTimeEnd",
-            ]
-
-            cols = (
-                observation_types
-                + components
-                + [
-                    "resultType",
-                    "datastream_id",
-                    "featuresofinterest_id",
-                ]
-            )
+        cols = (
+            row_components
+            + RESULT_COLUMNS
+            + ["resultType", "datastream_id", "featuresofinterest_id"]
+        )
 
         if (VERSIONING or AUTHORIZATION) and commit_id is not None:
             cols.append("commit_id")
-
-        for item in data:
-            value = item[0]
-            if observation_type == "resultNumber":
-                inserts = [None, str(value), None]
-            elif observation_type == "resultBoolean":
-                inserts = [None, str(value).lower(), None]
-            elif observation_type in {"resultString", "resultJSON"}:
-                inserts = [None, None, None]
-
-            for val in reversed(inserts):
-                item.insert(0, val)
 
         column_names = ", ".join(f'"{col}"' for col in cols)
 
@@ -337,40 +273,33 @@ async def insertBulkObservation(
 
         flattened_values = [item for row in data for item in row]
 
+        if force and ph_min_start is not None:
+            existing_ids = [
+                row["id"]
+                for row in await conn.fetch(
+                    """
+                        SELECT id FROM sensorthings."Observation"
+                        WHERE datastream_id = $1
+                        AND "phenomenonTimeStart" >= $2
+                        AND "phenomenonTimeEnd" <= $3;
+                    """,
+                    datastream_id,
+                    ph_min_start,
+                    ph_max_end,
+                )
+            ]
+            if existing_ids:
+                await delete_observations_by_ids(conn, existing_ids)
+
         await conn.execute(query, *flattened_values)
 
-        update_query = """
-            UPDATE sensorthings."Datastream"
-            SET "phenomenonTime" = tstzrange(
-                LEAST($1::timestamptz, lower("phenomenonTime")),
-                GREATEST($2::timestamptz, upper("phenomenonTime")),
-                '[]'
-            ),
-            "resultTime" =
-                CASE
-                    WHEN $3::timestamptz IS NOT NULL
-                    AND $4::timestamptz IS NOT NULL THEN
-                        CASE
-                            WHEN "resultTime" IS NULL THEN
-                                tstzrange($3::timestamptz, $4::timestamptz, '[]')
-                            ELSE
-                                tstzrange(
-                                    LEAST($3::timestamptz, lower("resultTime")),
-                                    GREATEST($4::timestamptz, upper("resultTime")),
-                                    '[]'
-                                )
-                        END
-                    ELSE "resultTime"
-                END
-            WHERE id = $5::bigint;
-        """
-        await conn.execute(
-            update_query,
+        await update_datastream_time_ranges(
+            conn,
+            datastream_id,
             ph_min_start,
             ph_max_end,
             rt_interval.lower if rt_interval else None,
             rt_interval.upper if rt_interval else None,
-            datastream_id,
         )
 
         await update_datastream_last_foi_id(conn, foi_id, datastream_id)
@@ -485,6 +414,16 @@ async def get_foi_id(datastream_id, conn, commit_id=None):
 
                 return gen_foi_id
         else:
-            raise ValueError(
-                "Can not generate foi for Thing with no locations."
+            # Empty result has two distinct causes; the old message assumed only
+            # the second and misreported the first. Tell them apart.
+            datastream_exists = await conn.fetchval(
+                'SELECT 1 FROM sensorthings."Datastream" WHERE id = $1::bigint',
+                datastream_id,
+            )
+            if not datastream_exists:
+                raise BadRequest(f"Datastream {datastream_id} does not exist.")
+            raise BadRequest(
+                "Cannot auto-generate a FeatureOfInterest: the Thing linked to "
+                f"Datastream {datastream_id} has no Location. Provide a "
+                "FeatureOfInterest explicitly or add a Location to the Thing."
             )

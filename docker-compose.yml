@@ -3,11 +3,11 @@ services:
     image: ghcr.io/istsos/istsos4/database:0.1_staplus
     restart: always
     container_name: istsos4-database
+    mem_limit: ${POSTGRES_MEM_LIMIT:-0}
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      DATADIR: /var/lib/postgresql/data
     command: >
       postgres
         -c custom.network=${NETWORK:-0}
@@ -24,7 +24,7 @@ services:
     ports:
       - ${POSTGRES_EXTERNAL_PORT}:5432
     volumes:
-      - v-istsos4-database-data:/var/lib/postgresql/data
+      - v-istsos4-database-data:/home/postgres/pgdata
     healthcheck:
       test: pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}
       interval: 10s
@@ -74,8 +74,34 @@ services:
     networks:
       - istsos4-network
 
+  aggregation:
+    image: ghcr.io/istsos/istsos4/aggregation:0.1
+    container_name: istsos4-aggregation
+    depends_on:
+      database:
+        condition: service_started
+      api:
+        condition: service_started
+    environment:
+      AGGREGATION_API_URL: http://api:5000${SUBPATH}${VERSION}
+      AGGREGATION_API_AUTH: ${AUTHORIZATION:-0}
+      AGGREGATION_API_USERNAME: ${ISTSOS_ADMIN:-}
+      AGGREGATION_API_PASSWORD: ${ISTSOS_ADMIN_PASSWORD:-}
+      AGGREGATION_DB_DSN: host=${POSTGRES_HOST} port=5432 dbname=${POSTGRES_DB} user=${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      AGGREGATION_SCHEDULE: "${AGGREGATION_SCHEDULE:-3-59/10 * * * *}"
+      AGGREGATION_RUN_ON_STARTUP: ${AGGREGATION_RUN_ON_STARTUP:-0}
+      AGGREGATION_PAGE_SIZE: ${AGGREGATION_PAGE_SIZE:-1000}
+      AGGREGATION_LOG_LEVEL: ${AGGREGATION_LOG_LEVEL:-INFO}
+      VERSIONING: ${VERSIONING}
+      # facoltativi, solo senza versioning:
+      # AGGREGATION_LOOKBACK: PT6H
+      # AGGREGATION_DAILY_LOOKBACK: P7D
+    networks:
+      - istsos4-network
+
   redis:
-    image: redis:7.4.0-alpine3.20
+    image: redis:8.8.0-alpine3.23
     restart: always
     container_name: istsos4-redis
     volumes:
@@ -84,7 +110,7 @@ services:
       - istsos4-network
 
   dummy_data:
-    image: ghcr.io/istsos/istsos4/dummy_data:1.9
+    image: ghcr.io/istsos/istsos4/dummy_data:1.12
     restart: on-failure
     container_name: istsos4-dummy-data
     environment:
@@ -98,12 +124,19 @@ services:
       POSTGRES_HOST: ${POSTGRES_HOST}
       DUMMY_DATA: ${DUMMY_DATA}
       CLEAR_DATA: ${CLEAR_DATA}
+      RESUME: ${RESUME:-0}
       N_THINGS: ${N_THINGS}
       N_OBSERVED_PROPERTIES: ${N_OBSERVED_PROPERTIES}
+      CENTER_LAT: ${CENTER_LAT}
+      CENTER_LON: ${CENTER_LON}
+      SPREAD_DEG: ${SPREAD_DEG}
       INTERVAL: ${INTERVAL}
       FREQUENCY: ${FREQUENCY}
       START_DATETIME: ${START_DATETIME}
       CHUNK_INTERVAL: ${CHUNK_INTERVAL}
+      BATCH_SIZE: ${BATCH_SIZE:-10000}
+      LOG_INTERVAL_SECONDS: ${LOG_INTERVAL_SECONDS:-5}
+      RANDOM_SEED: ${RANDOM_SEED:-}
       EPSG: ${EPSG}
       AUTHORIZATION: ${AUTHORIZATION}
       NETWORK: ${NETWORK}
@@ -116,6 +149,34 @@ services:
     networks:
       - istsos4-network
 
+  qc:
+    image: ghcr.io/istsos/istsos4/utils/qc:0.1
+    build:
+      context: ./utils
+      dockerfile: services/qc/Dockerfile
+    restart: always
+    init: true
+    container_name: istsos4-qc
+    depends_on:
+      - api
+    environment:
+      ENABLED: ${QC_ENABLED:-0}
+      ISTSOS4_URL: http://api:5000${SUBPATH}${VERSION}
+      ISTSOS4_PUBLIC_URL: ${HOSTNAME}${SUBPATH}${VERSION}
+      ISTSOS4_USERNAME: ${QC_USERNAME:-}
+      ISTSOS4_PASSWORD: ${QC_PASSWORD:-}
+      COMMIT_MESSAGE: ${QC_COMMIT_MESSAGE:-}
+      INTERVAL_MINUTES: ${QC_INTERVAL_MINUTES:-10}
+      OVERLAP_SECONDS: ${QC_OVERLAP_SECONDS:-60}
+      DATASTREAMS: ${QC_DATASTREAMS:-}
+      EXCLUDE_DATASTREAMS: ${QC_EXCLUDE_DATASTREAMS:-}
+      ISTSOS2_HUMAN_PASSED: ${QC_ISTSOS2_HUMAN_PASSED:-}
+      ISTSOS2_HUMAN_FAILED: ${QC_ISTSOS2_HUMAN_FAILED:-}
+    volumes:
+      - v-istsos4-qc-data:/data
+    networks:
+      - istsos4-network
+
 networks:
   istsos4-network:
     name: istsos4-network
@@ -125,3 +186,5 @@ volumes:
     name: v-istsos4-database-data
   v-istsos4-redis-data:
     name: v-istsos4-redis-data
+  v-istsos4-qc-data:
+    name: v-istsos4-qc-data

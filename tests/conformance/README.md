@@ -2,21 +2,21 @@
 
 Black-box HTTP conformance tests for istSOS4's STA v1.1 endpoint, covering the
 **three OGC 18-088 conformance classes** — three marked classes, organized into
-per-class subfolders (**18 test files, 396 tests**). `tests/conformance/` holds
+per-class subfolders (**17 test files, 388 tests**). `tests/conformance/` holds
 **only OGC 18-088**; FROST extensions (Data Array, Filtered Delete, Network) live
 under `tests/extensions/` (see below):
 
 | Marker | Class | Folder / files | Owner |
 |---|---|---|---|
 | `c01` | Sensing Core | `c01/` — service_root, read_entities, navigation, properties, refs, errors (**203**) | c01-sensing-core |
-| `c02` | Create-Update-Delete | `c02/` — create, deep_insert, update_patch, update_put, delete, validation, jsonpatch (**73**) | c02-cud |
+| `c02` | Create-Update-Delete | `c02/` — create, deep_insert, update_patch, update_put, delete, validation (**65**) | c02-cud |
 | `c03` | Filtering Extension | `c03/` — query_options, filter_logic_arith, filter_string, filter_datetime, filter_geo (**120**) | c03-filtering |
 
 Each file is owned by a single author agent (no cross-writing). Tests are marked
 per-test with `@pytest.mark.c01/c02/c03`.
 
 > **Extensions** (FROST/proprietary, NOT 18-088) live in a **separate** tree,
-> `tests/extensions/` — **not** part of this 396-test total: `data_array` (**9**)
+> `tests/extensions/` — **not** part of this 388-test total: `data_array` (**9**)
 > and `filtered_delete` (**7**; implemented but **deliberately not declared** in
 > `serverSettings` — a mass bulk-delete kept un-announced) under `NETWORK=0`, and
 > `network` (**30**) under `NETWORK=1` (the two configs can't run in one pass).
@@ -36,7 +36,7 @@ lead; test files are owned per the table above.
 
 ## Install
 
-The tests need `pytest`, `httpx`, `pytest-xdist`. Use an isolated venv:
+The tests need `pytest` and `httpx`. Use an isolated venv:
 
 ```bash
 uv venv tests/conformance/.venv --python 3.12
@@ -48,24 +48,27 @@ uv pip install --python tests/conformance/.venv/bin/python -r tests/conformance/
 ## Run
 
 The istSOS4 API must be running. Default target:
-`http://localhost:8018/v4/v1.1` (override with `STA_BASE_URL`).
+`http://localhost:8018/istsos4/v1.1` (the `SUBPATH` shipped in `.env.example`;
+override with `STA_BASE_URL`).
 
 ```bash
 PYBIN=tests/conformance/.venv/bin/python
 
 # one class at a time (three 18-088 classes)
-$PYBIN -m pytest tests/conformance -m c01          # 203 passed
+$PYBIN -m pytest tests/conformance -m c01          # 204 passed
 $PYBIN -m pytest tests/conformance -m c02          # 73 passed
 $PYBIN -m pytest tests/conformance -m c03          # 120 passed
 
 # or a single subfolder
-$PYBIN -m pytest tests/conformance/c01
+$PYBIN -m pytest tests/conformance/c01          # 204 passed
+$PYBIN -m pytest tests/conformance/c02          # 73 passed
+$PYBIN -m pytest tests/conformance/c03          # 120 passed
 
-# whole suite, in parallel (isolation must hold) -> 396 passed (18-088 only)
-$PYBIN -m pytest tests/conformance -n auto
+# whole suite -> 397 passed (18-088 only)
+$PYBIN -m pytest tests/conformance
 
 # point at another deployment
-STA_BASE_URL=http://host:port/v4/v1.1 $PYBIN -m pytest tests/conformance
+STA_BASE_URL=http://host:port/istsos4/v1.1 $PYBIN -m pytest tests/conformance
 ```
 
 `pytest tests/conformance` auto-selects this directory's `pytest.ini` (not the

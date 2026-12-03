@@ -15,12 +15,10 @@
 from app import AUTHORIZATION, POSTGRES_PORT_WRITE, STAPLUS, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.utils.utils import require_json_content_type, validate_payload_keys
+from app.v1.endpoints.exceptions import BadRequest
 from app.v1.endpoints.functions import set_role
-import asyncpg
-from asyncpg.exceptions import InsufficientPrivilegeError, UniqueViolationError
 from fastapi import APIRouter, Body, Depends, Header, Request, status
-from fastapi.responses import JSONResponse, Response
-from app.v1.endpoints.error_response import error_response
+from fastapi.responses import Response
 
 from .functions import insert_observation_entity, set_commit
 
@@ -71,65 +69,36 @@ if STAPLUS:
 )
 async def create_observation(
     request: Request,
-    payload: dict = Body(example=PAYLOAD_EXAMPLE),
+    payload: dict = Body(examples=[PAYLOAD_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    try:
-        require_json_content_type(request)
+    require_json_content_type(request)
 
-        validate_payload_keys(payload, ALLOWED_KEYS)
+    validate_payload_keys(payload, ALLOWED_KEYS)
 
-        async with pool.acquire() as connection:
-            async with connection.transaction():
-                if current_user is not None:
-                    await set_role(connection, current_user)
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            if current_user is not None:
+                await set_role(connection, current_user)
 
-                commit_id = await set_commit(
-                    connection, commit_message, current_user
-                )
-                if commit_id is not None:
-                    payload["commit_id"] = commit_id
+            commit_id = await set_commit(
+                connection, commit_message, current_user
+            )
+            if commit_id is not None:
+                payload["commit_id"] = commit_id
 
-                _, header = await insert_observation_entity(
-                    connection, payload, commit_id=commit_id
-                )
+            _, header = await insert_observation_entity(
+                connection, payload, commit_id=commit_id
+            )
 
-                if current_user is not None:
-                    await connection.execute("RESET ROLE;")
-        return Response(
-            status_code=status.HTTP_201_CREATED,
-            headers={"location": header},
-        )
-    except InsufficientPrivilegeError:
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content={
-                "code": 403,
-                "type": "error",
-                "message": "Insufficient privileges.",
-            },
-        )
-    except UniqueViolationError:
-        return error_response(status.HTTP_409_CONFLICT, "Observation already exists.")
-    except (asyncpg.PostgresConnectionError, asyncpg.TooManyConnectionsError):
-        # conformance: req/request-data/status-code — DB unavailable is 503 (mirror read.py), not 400
-        return error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Database temporarily unavailable")
-    except ValueError as e:
-        return error_response(status.HTTP_400_BAD_REQUEST, str(e))
-    except asyncpg.ForeignKeyViolationError:
-        # conformance: bad @iot.id reference is a client error (400); controlled msg, no raw PG text
-        return error_response(status.HTTP_400_BAD_REQUEST, "Referenced entity does not exist.")
-    except (asyncpg.IntegrityConstraintViolationError, asyncpg.DataError):
-        # conformance: req/create-update-delete/create-entity — a payload that
-        # violates a NOT NULL / CHECK / data constraint (e.g. a deep-inserted
-        # related entity missing a required column) is a client error (400), not
-        # a 500. UniqueViolation (409) and ForeignKey (400) are handled above.
-        return error_response(status.HTTP_400_BAD_REQUEST, "Invalid entity: a required value is missing or not allowed.")
-    except Exception:
-        # conformance: req/request-data/status-code — internal errors are 500, not 400 (no stacktrace)
-        return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
+            if current_user is not None:
+                await connection.execute("RESET ROLE;")
+    return Response(
+        status_code=status.HTTP_201_CREATED,
+        headers={"location": header},
+    )
 
 
 PAYLOAD_EXAMPLE_DATASTREAM = {
@@ -151,71 +120,42 @@ PAYLOAD_EXAMPLE_DATASTREAM = {
 async def create_observation_for_datastream(
     request: Request,
     datastream_id: int,
-    payload: dict = Body(example=PAYLOAD_EXAMPLE_DATASTREAM),
+    payload: dict = Body(examples=[PAYLOAD_EXAMPLE_DATASTREAM]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    try:
-        require_json_content_type(request)
+    require_json_content_type(request)
 
-        if not datastream_id:
-            raise Exception("Datastream ID not provided")
+    if not datastream_id:
+        raise BadRequest("Datastream ID not provided")
 
-        validate_payload_keys(payload, ALLOWED_KEYS)
+    validate_payload_keys(payload, ALLOWED_KEYS)
 
-        async with pool.acquire() as connection:
-            async with connection.transaction():
-                if current_user is not None:
-                    await set_role(connection, current_user)
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            if current_user is not None:
+                await set_role(connection, current_user)
 
-                commit_id = await set_commit(
-                    connection, commit_message, current_user
-                )
-                if commit_id is not None:
-                    payload["commit_id"] = commit_id
+            commit_id = await set_commit(
+                connection, commit_message, current_user
+            )
+            if commit_id is not None:
+                payload["commit_id"] = commit_id
 
-                _, header = await insert_observation_entity(
-                    connection,
-                    payload,
-                    datastream_id=datastream_id,
-                    commit_id=commit_id,
-                )
+            _, header = await insert_observation_entity(
+                connection,
+                payload,
+                datastream_id=datastream_id,
+                commit_id=commit_id,
+            )
 
-                if current_user is not None:
-                    await connection.execute("RESET ROLE;")
-        return Response(
-            status_code=status.HTTP_201_CREATED,
-            headers={"location": header},
-        )
-    except InsufficientPrivilegeError:
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content={
-                "code": 403,
-                "type": "error",
-                "message": "Insufficient privileges.",
-            },
-        )
-    except UniqueViolationError:
-        return error_response(status.HTTP_409_CONFLICT, "Observation already exists.")
-    except (asyncpg.PostgresConnectionError, asyncpg.TooManyConnectionsError):
-        # conformance: req/request-data/status-code — DB unavailable is 503 (mirror read.py), not 400
-        return error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Database temporarily unavailable")
-    except ValueError as e:
-        return error_response(status.HTTP_400_BAD_REQUEST, str(e))
-    except asyncpg.ForeignKeyViolationError:
-        # conformance: bad @iot.id reference is a client error (400); controlled msg, no raw PG text
-        return error_response(status.HTTP_400_BAD_REQUEST, "Referenced entity does not exist.")
-    except (asyncpg.IntegrityConstraintViolationError, asyncpg.DataError):
-        # conformance: req/create-update-delete/create-entity — a payload that
-        # violates a NOT NULL / CHECK / data constraint (e.g. a deep-inserted
-        # related entity missing a required column) is a client error (400), not
-        # a 500. UniqueViolation (409) and ForeignKey (400) are handled above.
-        return error_response(status.HTTP_400_BAD_REQUEST, "Invalid entity: a required value is missing or not allowed.")
-    except Exception:
-        # conformance: req/request-data/status-code — internal errors are 500, not 400 (no stacktrace)
-        return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
+            if current_user is not None:
+                await connection.execute("RESET ROLE;")
+    return Response(
+        status_code=status.HTTP_201_CREATED,
+        headers={"location": header},
+    )
 
 
 @v1.api_route(
@@ -229,73 +169,39 @@ async def create_observation_for_datastream(
 async def create_observation_for_feature_of_interest(
     request: Request,
     feature_of_interest_id: int,
-    payload: dict = Body(example=PAYLOAD_EXAMPLE),
+    payload: dict = Body(examples=[PAYLOAD_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    try:
-        require_json_content_type(request)
+    require_json_content_type(request)
 
-        if not feature_of_interest_id:
-            raise Exception("FeatureOfInterest ID not provided")
+    if not feature_of_interest_id:
+        raise BadRequest("FeatureOfInterest ID not provided")
 
-        validate_payload_keys(payload, ALLOWED_KEYS)
+    validate_payload_keys(payload, ALLOWED_KEYS)
 
-        async with pool.acquire() as connection:
-            async with connection.transaction():
-                if current_user is not None:
-                    await set_role(connection, current_user)
+    async with pool.acquire() as connection:
+        async with connection.transaction():
+            if current_user is not None:
+                await set_role(connection, current_user)
 
-                commit_id = await set_commit(
-                    connection, commit_message, current_user
-                )
-                if commit_id is not None:
-                    payload["commit_id"] = commit_id
+            commit_id = await set_commit(
+                connection, commit_message, current_user
+            )
+            if commit_id is not None:
+                payload["commit_id"] = commit_id
 
-                # conformance req/create-update-delete/create-entity (Req 33/34):
-                # pass the URL-supplied FoI under the parameter name that
-                # insert_observation_entity actually declares (plural
-                # `features_of_interest_id`); the previous singular kwarg raised
-                # TypeError -> swallowed as HTTP 500.
-                _, header = await insert_observation_entity(
-                    connection,
-                    payload,
-                    features_of_interest_id=feature_of_interest_id,
-                    commit_id=commit_id,
-                )
+            _, header = await insert_observation_entity(
+                connection,
+                payload,
+                features_of_interest_id=feature_of_interest_id,
+                commit_id=commit_id,
+            )
 
-                if current_user is not None:
-                    await connection.execute("RESET ROLE;")
-        return Response(
-            status_code=status.HTTP_201_CREATED,
-            headers={"location": header},
-        )
-    except InsufficientPrivilegeError:
-        return JSONResponse(
-            status_code=status.HTTP_403_FORBIDDEN,
-            content={
-                "code": 403,
-                "type": "error",
-                "message": "Insufficient privileges.",
-            },
-        )
-    except UniqueViolationError:
-        return error_response(status.HTTP_409_CONFLICT, "Observation already exists.")
-    except (asyncpg.PostgresConnectionError, asyncpg.TooManyConnectionsError):
-        # conformance: req/request-data/status-code — DB unavailable is 503 (mirror read.py), not 400
-        return error_response(status.HTTP_503_SERVICE_UNAVAILABLE, "Database temporarily unavailable")
-    except ValueError as e:
-        return error_response(status.HTTP_400_BAD_REQUEST, str(e))
-    except asyncpg.ForeignKeyViolationError:
-        # conformance: bad @iot.id reference is a client error (400); controlled msg, no raw PG text
-        return error_response(status.HTTP_400_BAD_REQUEST, "Referenced entity does not exist.")
-    except (asyncpg.IntegrityConstraintViolationError, asyncpg.DataError):
-        # conformance: req/create-update-delete/create-entity — a payload that
-        # violates a NOT NULL / CHECK / data constraint (e.g. a deep-inserted
-        # related entity missing a required column) is a client error (400), not
-        # a 500. UniqueViolation (409) and ForeignKey (400) are handled above.
-        return error_response(status.HTTP_400_BAD_REQUEST, "Invalid entity: a required value is missing or not allowed.")
-    except Exception:
-        # conformance: req/request-data/status-code — internal errors are 500, not 400 (no stacktrace)
-        return error_response(status.HTTP_500_INTERNAL_SERVER_ERROR, "Internal server error")
+            if current_user is not None:
+                await connection.execute("RESET ROLE;")
+    return Response(
+        status_code=status.HTTP_201_CREATED,
+        headers={"location": header},
+    )

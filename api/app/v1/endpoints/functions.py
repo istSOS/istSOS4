@@ -15,13 +15,13 @@
 import json
 import re
 
-from app import EPSG, ST_AGGREGATE
+from app import ST_AGGREGATE
 from app.utils.utils import pg_quote_ident
 
 _PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _validate_role_identifier(username: str) -> str:
+def validate_role_identifier(username: str) -> str:
     if not isinstance(username, str) or not _PG_IDENTIFIER_RE.match(username):
         raise ValueError("Invalid role identifier")
     return username
@@ -29,7 +29,7 @@ def _validate_role_identifier(username: str) -> str:
 
 async def set_role(connection, current_user):
     async with connection.transaction():
-        username = _validate_role_identifier(current_user["username"])
+        username = validate_role_identifier(current_user["username"])
         query = f"SET ROLE {pg_quote_ident(username)};"
         await connection.execute(query)
 
@@ -61,6 +61,17 @@ async def insert_commit(connection, payload, action):
             RETURNING id;
         """
         return await connection.fetchval(query, *payload.values())
+
+
+async def get_observation_type(connection, datastream_id):
+    return await connection.fetchval(
+        """
+            SELECT "observationType"
+            FROM sensorthings."Datastream"
+            WHERE id = $1::bigint;
+        """,
+        datastream_id,
+    )
 
 
 async def get_datastreams_from_foi(connection, feature_of_interest_id):
@@ -139,3 +150,51 @@ async def update_datastream_observedArea(conn, datastream_id, feature_id=None):
                     WHERE id = $1;
                 """
             await conn.execute(query, datastream_id, feature_id)
+
+
+async def update_datastream_time_ranges(
+    conn,
+    datastream_id,
+    phenomenon_time_start,
+    phenomenon_time_end,
+    result_time_start=None,
+    result_time_end=None,
+):
+    """Widen a Datastream's phenomenonTime/resultTime to cover an Observation.
+
+    LEAST/GREATEST ignore NULL arguments, so a range that is still NULL is
+    initialised from the observation's own instants instead of staying NULL.
+    A pair of NULL bounds leaves its range untouched.
+    """
+    query = """
+        UPDATE sensorthings."Datastream"
+        SET "phenomenonTime" =
+                CASE
+                    WHEN $2::timestamptz IS NULL OR $3::timestamptz IS NULL
+                        THEN "phenomenonTime"
+                    ELSE tstzrange(
+                        LEAST($2::timestamptz, lower("phenomenonTime")),
+                        GREATEST($3::timestamptz, upper("phenomenonTime")),
+                        '[]'
+                    )
+                END,
+            "resultTime" =
+                CASE
+                    WHEN $4::timestamptz IS NULL OR $5::timestamptz IS NULL
+                        THEN "resultTime"
+                    ELSE tstzrange(
+                        LEAST($4::timestamptz, lower("resultTime")),
+                        GREATEST($5::timestamptz, upper("resultTime")),
+                        '[]'
+                    )
+                END
+        WHERE id = $1::bigint;
+    """
+    await conn.execute(
+        query,
+        datastream_id,
+        phenomenon_time_start,
+        phenomenon_time_end,
+        result_time_start,
+        result_time_end,
+    )

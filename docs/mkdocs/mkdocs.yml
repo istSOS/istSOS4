@@ -43,7 +43,7 @@ nav:
 extra_css:
   - assets/extra.css
 
-markdown_extensions: 
+markdown_extensions:
   - attr_list
   - md_in_html
   - admonition

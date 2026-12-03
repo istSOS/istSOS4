@@ -22,32 +22,52 @@ from app.utils.utils import (
     handle_result_field,
     validate_epsg,
 )
-from app.v1.endpoints.functions import insert_commit
+from app.v1.endpoints.exceptions import BadRequest, Forbidden
+from app.v1.endpoints.functions import get_observation_type, insert_commit
 
 
-async def check_id_exists(connection, entity_name, entity_id):
+def phenomenon_time_filter(phenomenon_time, index):
+    if phenomenon_time is None:
+        return ""
+    return f' AND "phenomenonTimeStart" = ${index}'
+
+
+async def check_id_exists(
+    connection, entity_name, entity_id, phenomenon_time=None
+):
     query = f"""
         SELECT id
         FROM sensorthings."{entity_name}"
-        WHERE id = $1
+        WHERE id = $1{phenomenon_time_filter(phenomenon_time, 2)}
     """
-    return await connection.fetchval(query, entity_id)
+    args = (
+        [entity_id]
+        if phenomenon_time is None
+        else [entity_id, phenomenon_time]
+    )
+    return await connection.fetchval(query, *args)
 
 
 async def set_commit(connection, commit_message, current_user):
     if not (VERSIONING or AUTHORIZATION):
         return None
 
-    if current_user and current_user["role"] == "sensor":
+    if current_user and current_user["role"] == "qc":
         if commit_message:
             await connection.execute("RESET ROLE;")
-            raise Exception("Sensor cannot provide commit message")
+            raise Forbidden("QC user cannot provide commit message")
 
-        return None
+        return await connection.fetchval(
+            """
+                SELECT id FROM sensorthings."Commit"
+                WHERE user_id = $1::bigint
+            """,
+            current_user["id"],
+        )
 
     if not commit_message:
         await connection.execute("RESET ROLE;")
-        raise Exception("No commit message provided")
+        raise BadRequest("No commit message provided")
 
     commit = {
         "message": commit_message,
@@ -61,61 +81,18 @@ async def set_commit(connection, commit_message, current_user):
     return await insert_commit(connection, commit, "UPDATE")
 
 
-async def relocate_observation(connection, observation_id, payload):
-    """Re-create an Observation row to change its phenomenonTime.
-
-    phenomenonTimeStart is the TimescaleDB hypertable partition column, and an
-    UPDATE cannot move a row to a different chunk. So when phenomenonTime changes
-    we DELETE the row and re-INSERT it (same id) with the patched columns; the
-    untouched columns are carried over from the deleted row. The column list is
-    read from the catalog so this works identically with or without versioning
-    (the systemTimeValidity column is simply absent when versioning is off).
-    """
-    columns = [record["column_name"] for record in await connection.fetch("""
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'sensorthings'
-              AND table_name = 'Observation'
-            ORDER BY ordinal_position
-            """)]
-    params = [observation_id]
-    insert_cols = []
-    select_exprs = []
-    for col in columns:
-        insert_cols.append(f'"{col}"')
-        if col in payload:
-            params.append(payload[col])
-            select_exprs.append(f"${len(params)}")
-        else:
-            select_exprs.append(f'deleted."{col}"')
-
-    query = f"""
-        WITH deleted AS (
-            DELETE FROM sensorthings."Observation"
-            WHERE id = $1
-            RETURNING *
-        )
-        INSERT INTO sensorthings."Observation" ({", ".join(insert_cols)})
-        SELECT {", ".join(select_exprs)}
-        FROM deleted
-        RETURNING "phenomenonTimeStart", "phenomenonTimeEnd", "resultTime", "datastream_id";
-    """
-    return await connection.fetchrow(query, *params)
-
-
 async def update_entity(
-    connection, entity_name, entity_id, payload, obs=False
+    connection,
+    entity_name,
+    entity_id,
+    payload,
+    obs=False,
+    phenomenon_time=None,
 ):
     payload = {
         key: json.dumps(value) if isinstance(value, dict) else value
         for key, value in payload.items()
     }
-    # Changing an Observation's phenomenonTime moves phenomenonTimeStart, the
-    # hypertable partition column; UPDATE can't move a row across chunks, so
-    # re-create the row instead.
-    if obs and "phenomenonTimeStart" in payload:
-        return await relocate_observation(connection, entity_id, payload)
-
     set_clause = ", ".join(
         [
             (
@@ -127,14 +104,17 @@ async def update_entity(
         ]
     )
     if obs:
+        args = list(payload.values())
+        if phenomenon_time is not None:
+            args.append(phenomenon_time)
         return await connection.fetchrow(
             f"""
                 UPDATE sensorthings."{entity_name}"
                 SET {set_clause}
-                WHERE id = {entity_id}
+                WHERE id = {entity_id}{phenomenon_time_filter(phenomenon_time, len(payload) + 1)}
                 RETURNING "phenomenonTimeStart", "phenomenonTimeEnd", "resultTime", "datastream_id";
             """,
-            *payload.values(),
+            *args,
         )
     await connection.fetchval(
         f"""
@@ -418,10 +398,6 @@ async def update_datastream_entity(connection, datastream_id, payload):
 async def update_feature_of_interest_entity(
     connection, feature_of_interest_id, payload
 ):
-    # req/create-update-delete/update-entity (18-088 §10.3): PATCH is a partial
-    # merge, so only validate/transform "feature" when the body actually
-    # supplies it. Using payload["feature"] unconditionally raised KeyError
-    # (-> 400) whenever a partial PATCH omitted the geometry.
     if payload.get("feature"):
         validate_epsg(payload["feature"])
 
@@ -440,16 +416,55 @@ async def update_feature_of_interest_entity(
         )
 
 
-async def update_observation_entity(connection, observation_id, payload):
-    handle_datetime_fields(payload)
+async def get_observation_datastream_type(
+    connection, observation_id, phenomenon_time=None
+):
+    """Return the Observation's Datastream observationType, or None if the
+    Observation does not exist. One lookup serves as existence check too."""
+    row = await connection.fetchrow(
+        f"""
+            SELECT d."observationType"
+            FROM sensorthings."Observation" o
+            JOIN sensorthings."Datastream" d ON d.id = o.datastream_id
+            WHERE o.id = $1{phenomenon_time_filter(phenomenon_time, 2)}
+        """,
+        observation_id,
+        *([] if phenomenon_time is None else [phenomenon_time]),
+    )
+    return None if row is None else (row["observationType"],)
 
-    handle_result_field(payload)
+
+async def update_observation_entity(
+    connection,
+    observation_id,
+    payload,
+    phenomenon_time=None,
+    observation_type=None,
+):
+    handle_datetime_fields(payload)
 
     handle_associations(payload, ["Datastream", "FeatureOfInterest"])
 
+    if "result" in payload:
+        if "datastream_id" in payload:
+            observation_type = await get_observation_type(
+                connection, payload["datastream_id"]
+            )
+        elif observation_type is None:
+            found = await get_observation_datastream_type(
+                connection, observation_id, phenomenon_time
+            )
+            observation_type = found and found[0]
+        handle_result_field(payload, observation_type)
+
     if payload:
         return await update_entity(
-            connection, "Observation", observation_id, payload, True
+            connection,
+            "Observation",
+            observation_id,
+            payload,
+            True,
+            phenomenon_time,
         )
 
 

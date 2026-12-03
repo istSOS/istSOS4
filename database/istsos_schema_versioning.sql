@@ -26,30 +26,22 @@ DECLARE
     target_schema text;
     target_table text;
 BEGIN
-    -- On a TimescaleDB hypertable the trigger fires on the underlying chunk, so
-    -- TG_TABLE_SCHEMA/TG_TABLE_NAME point at the internal chunk
-    -- (e.g. _timescaledb_internal._hyper_1_1_chunk) instead of the logical
-    -- table. A chunk is a plain inheritance child of its hypertable, so resolve
-    -- the parent via pg_inherits/TG_RELID and target the real
-    -- <schema>_history.<table>. pg_catalog is readable by every role (unlike the
-    -- privilege-filtered timescaledb_information views). For ordinary tables the
-    -- relation has no parent and we keep the trigger's own identity.
-    SELECT n.nspname, c.relname
-    INTO target_schema, target_table
-    FROM pg_inherits i
-    JOIN pg_class c ON c.oid = i.inhparent
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE i.inhrelid = TG_RELID;
-
-    IF NOT FOUND THEN
-        target_schema := TG_TABLE_SCHEMA;
-        target_table := TG_TABLE_NAME;
-    END IF;
+    target_schema := TG_TABLE_SCHEMA;
+    target_table := TG_TABLE_NAME;
 
     IF (TG_OP = 'UPDATE') THEN
         -- Verify the id is not modified
         IF (NEW.id <> OLD.id) THEN
             RAISE EXCEPTION 'the ID must not be changed (%)', NEW.id;
+        END IF;
+
+        IF to_jsonb(NEW) - ARRAY['commit_id', 'systemTimeValidity']
+            IS NOT DISTINCT FROM
+            to_jsonb(OLD) - ARRAY['commit_id', 'systemTimeValidity'] THEN
+            IF NEW.commit_id IS DISTINCT FROM OLD.commit_id THEN
+                RAISE EXCEPTION 'No changes to apply';
+            END IF;
+            RETURN NULL;
         END IF;
 
         -- If the table is 'Location' and the column 'gen_foi_id' exists and is updated
@@ -89,8 +81,20 @@ BEGIN
     END IF;
 
     IF (TG_OP = 'DELETE') THEN
-        -- Set the END systemTimeValidity to the 'timestamp_now'
-        OLD."systemTimeValidity" := tstzrange(lower(OLD."systemTimeValidity"), timestamp_now);
+        -- Commit of the DELETE, set by the API only for the target row (not for cascaded rows)
+        IF current_setting('istsos.delete_target', true) = target_table || ':' || OLD.id THEN
+            -- Archive the last version with its own commit
+            OLD."systemTimeValidity" := tstzrange(lower(OLD."systemTimeValidity"), timestamp_now);
+            EXECUTE format('INSERT INTO %I.%I SELECT ($1).*', target_schema || '_history', target_table) USING OLD;
+            -- Then archive the deletion itself with the DELETE commit
+            OLD.commit_id := current_setting('istsos.delete_commit_id')::bigint;
+            OLD."systemTimeValidity" := tstzrange(timestamp_now, timestamp_now, '[]');
+        ELSIF lower(OLD."systemTimeValidity") = timestamp_now THEN
+            OLD."systemTimeValidity" := tstzrange(timestamp_now, timestamp_now, '[]');
+        ELSE
+            -- Set the END systemTimeValidity to the 'timestamp_now'
+            OLD."systemTimeValidity" := tstzrange(lower(OLD."systemTimeValidity"), timestamp_now);
+        END IF;
         -- Copy the original row to the history table
         EXECUTE format('INSERT INTO %I.%I SELECT ($1).*', target_schema || '_history', target_table) USING OLD;
         RETURN OLD;
@@ -529,129 +533,48 @@ BEGIN
 
             -- Create or replace function for Things@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "Things@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."Thing" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/Things'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/Things';
             $$ LANGUAGE SQL;
 
             -- Create or replace function for Locations@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "Locations@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."Location" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/Locations'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/Locations';
             $$ LANGUAGE SQL;
 
             -- Create or replace function for HistoricalLocations@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "HistoricalLocations@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."HistoricalLocation" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/HistoricalLocations'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/HistoricalLocations';
             $$ LANGUAGE SQL;
 
             -- Create or replace function for ObservedProperties@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "ObservedProperties@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."ObservedProperty" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/ObservedProperties'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/ObservedProperties';
             $$ LANGUAGE SQL;
 
             -- Create or replace function for Sensors@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "Sensors@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."Sensor" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/Sensors'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/Sensors';
             $$ LANGUAGE SQL;
 
             -- Create or replace function for Datastreams@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "Datastreams@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."Datastream" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/Datastreams'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/Datastreams';
             $$ LANGUAGE SQL;
 
             -- Create or replace function for FeaturesOfInterest@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "FeaturesOfInterest@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."FeaturesOfInterest" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/FeaturesOfInterest'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/FeaturesOfInterest';
             $$ LANGUAGE SQL;
-
+            
             -- Create or replace function for Observations@iot.navigationLink in Commit table
             CREATE OR REPLACE FUNCTION "Observations@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                SELECT CASE 
-                    WHEN EXISTS (
-                        SELECT 1 
-                        FROM sensorthings."Observation" 
-                        WHERE commit_id = $1.id
-                    ) THEN 
-                        '/Commits(' || $1.id || ')/Observations'
-                    ELSE 
-                        NULL
-                END;
+                SELECT '/Commits(' || $1.id || ')/Observations';
             $$ LANGUAGE SQL;
 
             IF current_setting('custom.network')::boolean THEN
                 -- Create or replace function for Networks@iot.navigationLink in Commit table
                 CREATE OR REPLACE FUNCTION "Networks@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
-                    SELECT CASE 
-                        WHEN EXISTS (
-                            SELECT 1 
-                            FROM sensorthings."Network" 
-                            WHERE commit_id = $1.id
-                        ) THEN 
-                            '/Commits(' || $1.id || ')/Networks'
-                        ELSE 
-                            NULL
-                    END;
+                    SELECT '/Commits(' || $1.id || ')/Networks';
                 $$ LANGUAGE SQL;
             END IF;
         END IF;
@@ -709,7 +632,9 @@ BEGIN
             ALTER VIEW sensorthings."Datastream_traveltime" SET (security_invoker = on);
             ALTER VIEW sensorthings."FeaturesOfInterest_traveltime" SET (security_invoker = on);
             ALTER VIEW sensorthings."Observation_traveltime" SET (security_invoker = on);
-            ALTER VIEW sensorthings."Network_traveltime" SET (security_invoker = on);
+            IF current_setting('custom.network')::boolean THEN
+                ALTER VIEW sensorthings."Network_traveltime" SET (security_invoker = on);
+            END IF;
 
         END IF;
     END IF;

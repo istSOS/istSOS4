@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx
 
-DEFAULT_BASE_URL = "http://localhost:8018/v4/v1.1"
+DEFAULT_BASE_URL = "http://localhost:8018/istsos4/v1.1"
 
 # Characters left un-escaped in query VALUES. Space is deliberately excluded so
 # it becomes %20. Single quotes (string literals) and STA punctuation are kept
@@ -32,7 +32,7 @@ DEFAULT_BASE_URL = "http://localhost:8018/v4/v1.1"
 _SAFE_VALUE = "$()/:,'=;.-"
 
 
-def _encode_params(params) -> str:
+def encode_params(params) -> str:
     """Encode a dict or list of (k, v) pairs into a query string (no leading '?')."""
     items = params.items() if isinstance(params, dict) else params
     parts = []
@@ -40,7 +40,9 @@ def _encode_params(params) -> str:
         if value is None:
             parts.append(quote(str(key), safe="$"))
         else:
-            parts.append(f"{quote(str(key), safe='$')}={quote(str(value), safe=_SAFE_VALUE)}")
+            parts.append(
+                f"{quote(str(key), safe='$')}={quote(str(value), safe=_SAFE_VALUE)}"
+            )
     return "&".join(parts)
 
 
@@ -95,7 +97,9 @@ class STAClient:
     raise_for_status (use them for "this must succeed" reads).
     """
 
-    def __init__(self, base_url: str = DEFAULT_BASE_URL, timeout: float = 30.0):
+    def __init__(
+        self, base_url: str = DEFAULT_BASE_URL, timeout: float = 30.0
+    ):
         self.base_url = base_url.rstrip("/")
         self._http = httpx.Client(timeout=timeout, follow_redirects=True)
 
@@ -116,7 +120,7 @@ class STAClient:
         else:
             full = f"{self.base_url}/{path.lstrip('/')}"
         if params:
-            qs = _encode_params(params)
+            qs = encode_params(params)
             if qs:
                 full += ("&" if "?" in full else "?") + qs
         return full
