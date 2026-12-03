@@ -124,5 +124,5 @@ The script reads `.env` and `config/` from its own directory:
 set -a
 source .env
 set +a
-python3 istsos2_to_istsos4.py
+python3 istsos2_to_istsos4.py 2>&1 | tee import_$(date +%Y%m%d_%H%M).log
 ```

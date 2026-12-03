@@ -34,6 +34,38 @@ constraints and buffer N, observations read, passed/failed/not run per
 slot, observations checked and `resultQuality` updated, and a final summary.
 `LOG_LEVEL=DEBUG` adds skipped datastreams, PATCH pages and tracebacks.
 
+## Human review and istSOS2 codes
+
+QC computes the data pair and one pair per constraint. The pair after them,
+the human review (`11` passed, `10` failed, `00` none), is never computed:
+
+- **kept** from the current `resultQuality` when it is already a QC mask, so
+  running QC again (for example after editing the constraints) does not erase
+  a review;
+- **set from istSOS2 codes** for data imported from istSOS2, whose
+  `resultQuality` still holds the istSOS2 quality index (100, 210, 330, ...):
+  `11` for the codes in `ISTSOS2_HUMAN_PASSED`, `10` for those in
+  `ISTSOS2_HUMAN_FAILED`, `00` for the others.
+
+An istSOS2 code is never taken for a QC mask: QC writes 0 (no data) or a mask
+whose data pair is `11` and never a `01` pair, while the istSOS2 codes have a
+data pair of `00`, `01` or `10`. Observations without data stay 0.
+
+With the SUPSI istSOS2 quality indexes, where every 3xx code is a manual review:
+
+| Code | Meaning | Human review |
+| --- | --- | --- |
+| 310 | analysed manually, not correct | `10` (`ISTSOS2_HUMAN_FAILED`) |
+| 320 | analysed manually, correct after a manual correction | `11` (`ISTSOS2_HUMAN_PASSED`) |
+| 321 | analysed manually, partially correct | `11` (`ISTSOS2_HUMAN_PASSED`) |
+| 330 | analysed manually, correct without correction | `11` (`ISTSOS2_HUMAN_PASSED`) |
+| 100-230 | automatic checks, manual insertion (101) | `00` |
+
+The consumers (the aggregation service) accept an observation whose human
+review is `11` whatever its automatic checks, and reject one with `10`.
+The log reports, per datastream, how many reviews came from istSOS2 codes and
+how many were kept. With `SET_FLAG` the value is written as it is.
+
 ## Set a fixed resultQuality
 
 Set `SET_FLAG` to an integer to write that `resultQuality` on every
