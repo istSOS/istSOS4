@@ -45,3 +45,4 @@ NETWORK = int(os.getenv("NETWORK", 0))
 if AUTHORIZATION and SECRET_KEY is None:
     raise ValueError("SECRET_KEY must be set when AUTHORIZATION is enabled")
 STAPLUS = int(os.getenv("STAPLUS", 0))
+AGGREGATION = int(os.getenv("AGGREGATION", 0))
