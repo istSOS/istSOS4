@@ -222,7 +222,7 @@ async def create_staplus_entity(
 )
 async def create_party(
     request: Request,
-    payload: dict = Body(example=PARTY_EXAMPLE),
+    payload: dict = Body(examples=[PARTY_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -249,7 +249,7 @@ async def create_party(
 )
 async def create_license(
     request: Request,
-    payload: dict = Body(example=LICENSE_EXAMPLE),
+    payload: dict = Body(examples=[LICENSE_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -276,7 +276,7 @@ async def create_license(
 )
 async def create_campaign(
     request: Request,
-    payload: dict = Body(example=CAMPAIGN_EXAMPLE),
+    payload: dict = Body(examples=[CAMPAIGN_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -303,7 +303,7 @@ async def create_campaign(
 )
 async def create_observation_group(
     request: Request,
-    payload: dict = Body(example=OBSERVATION_GROUP_EXAMPLE),
+    payload: dict = Body(examples=[OBSERVATION_GROUP_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -330,7 +330,7 @@ async def create_observation_group(
 )
 async def create_relation(
     request: Request,
-    payload: dict = Body(example=RELATION_EXAMPLE),
+    payload: dict = Body(examples=[RELATION_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),

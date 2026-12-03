@@ -214,7 +214,7 @@ async def update_staplus_entity(
 )
 async def update_party(
     party_id: int,
-    payload: dict = Body(example=PARTY_EXAMPLE),
+    payload: dict = Body(examples=[PARTY_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -241,7 +241,7 @@ async def update_party(
 )
 async def update_license(
     license_id: int,
-    payload: dict = Body(example=LICENSE_EXAMPLE),
+    payload: dict = Body(examples=[LICENSE_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -268,7 +268,7 @@ async def update_license(
 )
 async def update_campaign(
     campaign_id: int,
-    payload: dict = Body(example=CAMPAIGN_EXAMPLE),
+    payload: dict = Body(examples=[CAMPAIGN_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -295,7 +295,7 @@ async def update_campaign(
 )
 async def update_observation_group(
     observation_group_id: int,
-    payload: dict = Body(example=OBSERVATION_GROUP_EXAMPLE),
+    payload: dict = Body(examples=[OBSERVATION_GROUP_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
@@ -322,7 +322,7 @@ async def update_observation_group(
 )
 async def update_relation(
     relation_id: int,
-    payload: dict = Body(example=RELATION_EXAMPLE),
+    payload: dict = Body(examples=[RELATION_EXAMPLE]),
     commit_message=message,
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
