@@ -227,7 +227,8 @@ python -m service.simulate --sampled 7 --event 17              # development onl
 - `configure reset` deletes the results and sets `initialized = false`, so the next
   cycle recalculates the Datastreams from the start. It takes ids
   (`--datastream-id`), names (`--datastreams`, separated by spaces or commas) or
-  both, and changes nothing if one of them is unknown or has no configuration.
+  both. It changes nothing if any selection is unknown, ambiguous or lacks a
+  configuration. Use `--datastream-id` when multiple Datastreams share a name.
 - `recompute` recalculates, with an upsert, every bucket that overlaps
   `[--from, --to)` (see below).
 - `simulate` writes fake observations through the API every 10 minutes, to watch
@@ -240,8 +241,9 @@ without touching the watermark or the `initialized` flags, for example the past
 months and years after a historical QC:
 
 - Datastreams: `--datastream-id` (ids), `--datastreams` (names, separated by
-  spaces or commas), both, or `--all` (every enabled configuration). A name not
-  found or a Datastream without configuration is logged and left out.
+  spaces or commas), both, or `--all` (every enabled configuration). Unknown
+  or ambiguous names and Datastreams without a configuration are logged and left
+  out. Use `--datastream-id` to select a Datastream with a shared name.
 - Period: every bucket that overlaps `[--from, --to)` is recalculated as a
   whole. A date is a whole day in the UTC offset of the configuration (`--to`
   included); a date and time without offset is in that offset too. Without

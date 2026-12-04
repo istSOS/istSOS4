@@ -173,13 +173,17 @@ class Store:
         )
         return Configuration.from_row(rows[0]) if rows else None
 
-    def datastream_ids(self, names) -> dict:
-        """{name: id} of the Datastreams with these names (unknown names are left out)."""
+    def datastream_ids(self, names) -> dict[str, list[int]]:
+        """Return all matching IDs for each name, ordered by ID."""
         rows = self.query_rows(
-            'SELECT name, id FROM sensorthings."Datastream" WHERE name = ANY(%s)',
+            'SELECT name, id FROM sensorthings."Datastream" '
+            "WHERE name = ANY(%s) ORDER BY id",
             (list(names),),
         )
-        return {row["name"]: row["id"] for row in rows}
+        matches = {}
+        for row in rows:
+            matches.setdefault(row["name"], []).append(row["id"])
+        return matches
 
     def watermark(self) -> datetime | None:
         """Saved global watermark (None before the first successful cycle)."""
