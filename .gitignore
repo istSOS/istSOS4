@@ -7,7 +7,7 @@
 .env
 *.pem
 *.key
-utils/**/config.yaml
+utils/**/**/*.yaml
 
 # Generated output
 docs/mkdocs/site
@@ -21,3 +21,5 @@ dummy_data/benchmark-results/
 .agents
 .codex
 log.txt
+
+*.xlsx
