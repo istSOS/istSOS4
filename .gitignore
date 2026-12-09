@@ -1,15 +1,23 @@
-# Python stuff
-__pycache__/
+# Python
 *.py[cod]
-.cache/
+.cache
+.venv
+
+# Local config & secrets
 .env
-*.pkl
+*.pem
+*.key
+utils/**/config.yaml
+
+# Generated output
 docs/mkdocs/site
 database/schemaspy
-.venv/
-venv/
-env/
-.codex
-launch.json
+logs/
+dummy_data/benchmark-results/
+*.log
+
+# Editors & agents
 .vscode
-.python-version
+.agents
+.codex
+log.txt
