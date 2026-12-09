@@ -294,7 +294,7 @@ BEGIN
         $$ LANGUAGE SQL;
 
         CREATE OR REPLACE FUNCTION "Datastreams@iot.navigationLink"(sensorthings."Network") RETURNS text AS $$
-            SELECT '/Network(' || $1.id || ')/Datastreams';
+            SELECT '/Networks(' || $1.id || ')/Datastreams';
         $$ LANGUAGE SQL;
 
         ALTER TABLE sensorthings."Datastream" 

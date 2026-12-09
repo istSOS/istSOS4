@@ -293,7 +293,7 @@ BEGIN
 
     IF current_setting('custom.network')::boolean THEN
         CREATE OR REPLACE FUNCTION "Network@iot.navigationLink"(sensorthings."Datastream_traveltime") RETURNS text AS $$
-            SELECT '/Datastreams(' || $1.id || ')/Network(' || $1.network_id || ')';
+            SELECT '/Datastreams(' || $1.id || ')/Network';
         $$ LANGUAGE SQL;
     END IF;
 

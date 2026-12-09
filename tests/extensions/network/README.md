@@ -102,8 +102,7 @@ Datastream's `network_id` is the path Network — see below).
 ## Known behaviour found while writing these tests
 
 - **Network resource path is `/Networks`** (plural); the Network's datastreams
-  nav link is advertised as `/Network(id)/Datastreams` (singular) but
-  `/Networks(id)/Datastreams` resolves correctly (used by the tests).
+  nav link is `/Networks(id)/Datastreams` (it used to be advertised singular).
 - **Direct create with a Network link works** (api-fixed). Previously
   `create/datastream.py` (and `update/datastream.py`) added `"Network"` to its
   allowed keys under `if AUTHORIZATION`, not `if NETWORK`, so a direct
