@@ -15,9 +15,10 @@
 from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.utils.utils import validate_payload_keys
+from app.v1.endpoints.exceptions import STAError
 from app.v1.endpoints.functions import set_role
-from asyncpg.exceptions import InsufficientPrivilegeError
-from fastapi import APIRouter, Body, Depends, Header, status
+from asyncpg.exceptions import InsufficientPrivilegeError, RaiseError
+from fastapi import APIRouter, Body, Depends, Header, Path, status
 from fastapi.responses import JSONResponse, Response
 
 from .functions import (
@@ -29,6 +30,7 @@ from .functions import (
     update_party_entity,
     update_relation_entity,
 )
+from .put import build_put_payload
 
 v1 = APIRouter()
 
@@ -134,6 +136,28 @@ RELATION_KEYS = [
     "externalResource",
 ]
 
+PARTY_PUT_KEYS = (["role"], ["displayName", "description", "authId"])
+LICENSE_PUT_KEYS = (
+    ["name", "definition"],
+    ["description", "logo", "attributionText"],
+)
+CAMPAIGN_PUT_KEYS = (
+    ["name", "description", "termsOfUse", "creationTime"],
+    ["classification", "privacyPolicy", "url", "startTime", "endTime"],
+)
+OBSERVATION_GROUP_PUT_KEYS = (
+    ["name", "description", "creationTime"],
+    [
+        "purpose",
+        "endTime",
+        "termsOfUse",
+        "privacyPolicy",
+        "dataQuality",
+        "properties",
+    ],
+)
+RELATION_PUT_KEYS = (["role"], ["description", "properties"])
+
 
 async def update_staplus_entity(
     entity_name,
@@ -188,15 +212,8 @@ async def update_staplus_entity(
                     await connection.execute("RESET ROLE;")
 
         return Response(status_code=status.HTTP_200_OK)
-    except InsufficientPrivilegeError:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content={
-                "code": 401,
-                "type": "error",
-                "message": "Insufficient privileges.",
-            },
-        )
+    except (InsufficientPrivilegeError, STAError, RaiseError):
+        raise
     except Exception as e:
         return JSONResponse(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -337,3 +354,91 @@ async def update_relation(
         current_user,
         pool,
     )
+
+
+def register_put(
+    path, tag, entity_name, id_param, keys, put_keys, update_func, example
+):
+    required_keys, optional_keys = put_keys
+
+    @v1.api_route(
+        f"/{path}({{{id_param}}})",
+        methods=["PUT"],
+        tags=[tag],
+        summary=f"Replace a {entity_name}",
+        description=f"Replace a {entity_name} (full update)",
+        status_code=status.HTTP_200_OK,
+        name=f"replace_{entity_name}",
+    )
+    async def replace(
+        entity_id: int = Path(alias=id_param),
+        payload: dict = Body(examples=[example]),
+        commit_message=message,
+        current_user=user,
+        pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
+    ):
+        return await update_staplus_entity(
+            entity_name,
+            entity_id,
+            build_put_payload(payload, required_keys, optional_keys),
+            keys,
+            update_func,
+            commit_message,
+            current_user,
+            pool,
+        )
+
+
+for _put in (
+    (
+        "Parties",
+        "Parties",
+        "Party",
+        "party_id",
+        PARTY_KEYS,
+        PARTY_PUT_KEYS,
+        update_party_entity,
+        PARTY_EXAMPLE,
+    ),
+    (
+        "Licenses",
+        "Licenses",
+        "License",
+        "license_id",
+        LICENSE_KEYS,
+        LICENSE_PUT_KEYS,
+        update_license_entity,
+        LICENSE_EXAMPLE,
+    ),
+    (
+        "Campaigns",
+        "Campaigns",
+        "Campaign",
+        "campaign_id",
+        CAMPAIGN_KEYS,
+        CAMPAIGN_PUT_KEYS,
+        update_campaign_entity,
+        CAMPAIGN_EXAMPLE,
+    ),
+    (
+        "ObservationGroups",
+        "ObservationGroups",
+        "ObservationGroup",
+        "observation_group_id",
+        OBSERVATION_GROUP_KEYS,
+        OBSERVATION_GROUP_PUT_KEYS,
+        update_observation_group_entity,
+        OBSERVATION_GROUP_EXAMPLE,
+    ),
+    (
+        "Relations",
+        "Relations",
+        "Relation",
+        "relation_id",
+        RELATION_KEYS,
+        RELATION_PUT_KEYS,
+        update_relation_entity,
+        RELATION_EXAMPLE,
+    ),
+):
+    register_put(*_put)
