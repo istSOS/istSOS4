@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from app import AUTHORIZATION, NETWORK, VERSIONING
+from app import AGGREGATION, AUTHORIZATION, NETWORK, VERSIONING
 from app.v1.endpoints.create import aggregation as create_aggregation
 from app.v1.endpoints.create import bulk_observation, data_array_observation
 from app.v1.endpoints.create import datastream as create_datastream
@@ -123,15 +123,19 @@ if NETWORK:
         },
     ]
 
+if AGGREGATION:
+    tags_metadata += [
+        {
+            "name": "Aggregations",
+            "description": "Per-Datastream configuration of the aggregation service (the service runs separately). Configurations are created and deleted; only enabled can be changed.",
+        },
+        {
+            "name": "Aggregates",
+            "description": "Values computed by the aggregation service, shaped like Observations.",
+        },
+    ]
+
 tags_metadata += [
-    {
-        "name": "Aggregations",
-        "description": "Per-Datastream configuration of the aggregation service (the service runs separately). Configurations are created and deleted; only enabled can be changed.",
-    },
-    {
-        "name": "Aggregates",
-        "description": "Values computed by the aggregation service, shaped like Observations.",
-    },
     {
         "name": "Catch All",
         "description": "Read operations for SensorThings API.",
@@ -211,8 +215,9 @@ v1.include_router(read_observed_property.v1)
 v1.include_router(read_datastream.v1)
 v1.include_router(read_feature_of_interest.v1)
 v1.include_router(read_observation.v1)
-v1.include_router(read_aggregation.v1)
-v1.include_router(read_aggregate.v1)
+if AGGREGATION:
+    v1.include_router(read_aggregation.v1)
+    v1.include_router(read_aggregate.v1)
 v1.include_router(read.v1)
 
 # Register the create endpoints
@@ -226,7 +231,8 @@ v1.include_router(create_observed_property.v1)
 v1.include_router(create_datastream.v1)
 v1.include_router(create_feature_of_interest.v1)
 v1.include_router(create_observation.v1)
-v1.include_router(create_aggregation.v1)
+if AGGREGATION:
+    v1.include_router(create_aggregation.v1)
 
 # Register the update endpoints
 v1.include_router(update_location.v1)
@@ -238,7 +244,8 @@ v1.include_router(update_datastream.v1)
 v1.include_router(update_feature_of_interest.v1)
 v1.include_router(update_observation.v1)
 v1.include_router(update_bulk_observation.v1)
-v1.include_router(update_aggregation.v1)
+if AGGREGATION:
+    v1.include_router(update_aggregation.v1)
 
 # Register the delete endpoints
 v1.include_router(delete_location.v1)
@@ -250,4 +257,5 @@ v1.include_router(delete_datastream.v1)
 v1.include_router(delete_feature_of_interest.v1)
 v1.include_router(delete_observation.v1)
 v1.include_router(filtered_delete_observation.v1)
-v1.include_router(delete_aggregation.v1)
+if AGGREGATION:
+    v1.include_router(delete_aggregation.v1)

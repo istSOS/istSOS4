@@ -65,6 +65,7 @@ services:
       ANONYMOUS_VIEWER: ${ANONYMOUS_VIEWER}
       NETWORK: ${NETWORK}
       ST_AGGREGATE: ${ST_AGGREGATE}
+      AGGREGATION: ${AGGREGATION:-0}
     command: uvicorn --timeout-keep-alive 75 --workers 2 --host 0.0.0.0 --port 5000 app.main:app
     ports:
       - ${EXTERNAL_PORT}:5000
