@@ -47,6 +47,7 @@ from sqlalchemy.dialects.postgresql.ranges import TSTZRANGE
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 from sqlalchemy.sql.expression import cast
 from sqlalchemy.sql.sqltypes import Integer, String, Text
+from sqlalchemy.types import NullType
 
 from .filter_visitor import FilterVisitor, resolve_field
 from .odata_query.grammar import ODataLexer, ODataParser
@@ -237,6 +238,13 @@ class NodeVisitor(Visitor):
         for expand_identifier in node.identifiers:
             relationship_entity = None
             fk_parent = None
+            if (
+                expand_identifier.identifier.replace("TravelTime", "")
+                not in sta2rest.STA2REST.ENTITY_MAPPING
+            ):
+                raise ValueError(
+                    f"Invalid $expand: {expand_identifier.identifier}"
+                )
             expand_identifier.identifier = sta2rest.STA2REST.convert_entity(
                 expand_identifier.identifier
             )
@@ -483,12 +491,15 @@ class NodeVisitor(Visitor):
             nav_link_attr = getattr(main_entity, nav_link_name, None)
             if nav_link_attr is not None:
                 return nav_link_attr
-        try:
-            return resolve_field(main_entity, field_name)
-        except AttributeError:
-            from .odata_query.exceptions import InvalidFieldException
+        from .odata_query.exceptions import InvalidFieldException
 
+        try:
+            attr = resolve_field(main_entity, field_name)
+        except AttributeError:
             raise InvalidFieldException(field_name)
+        if not hasattr(attr, "name") or isinstance(attr.type, NullType):
+            raise InvalidFieldException(field_name)
+        return attr
 
     def visit_QueryNode(self, node: QueryNode):
         """
@@ -668,7 +679,7 @@ class NodeVisitor(Visitor):
                         ) == getattr(globals()[identifier], "id")
                     else:
                         filter_condition = getattr(
-                            entity_class, "id"
+                            globals()[identifier], "id"
                         ) == relationship.secondary.columns.get(
                             f"{identifier.replace('TravelTime', '').lower()}_id"
                         )
@@ -945,7 +956,10 @@ class NodeVisitor(Visitor):
                     func.json_agg(
                         func.json_build_array(*main_query.columns),
                     ).label("dataArray"),
-                ).alias("main_query")
+                )
+                main_query = main_query.having(func.count() > 0).alias(
+                    "main_query"
+                )
 
         main_query = select(
             func.row_to_json(literal_column("main_query")).label("json")
@@ -1023,7 +1037,9 @@ def get_select_attr(attr, label, nested=False, as_of=None):
                     lower_bound == upper_bound,
                     func.to_char(lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                 ),
-                else_=func.to_char(lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                else_=func.to_char(
+                    lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+                )
                 + "/"
                 + case(
                     (
@@ -1041,7 +1057,9 @@ def get_select_attr(attr, label, nested=False, as_of=None):
                     attr.isnot(None),
                     func.to_char(lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
                     + "/"
-                    + func.to_char(upper_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                    + func.to_char(
+                        upper_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+                    ),
                 ),
                 else_=None,
             ).label(label)

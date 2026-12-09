@@ -214,13 +214,22 @@ async def catch_all_get(
     except HTTPException:
         raise
     except (InvalidFieldException, InvalidCollectionException) as e:
+        in_path = isinstance(
+            e, InvalidCollectionException
+        ) or e.field_name in path_name.split("/")
+        code = 404 if in_path else 400
         return JSONResponse(
-            status_code=status.HTTP_404_NOT_FOUND,
+            status_code=code,
             content={
-                "code": 404,
+                "code": code,
                 "type": "error",
                 "message": str(e),
             },
+        )
+    except ValueError as e:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"code": 400, "type": "error", "message": str(e)},
         )
     except (
         asyncpg.PostgresConnectionError,

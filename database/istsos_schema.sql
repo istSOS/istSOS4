@@ -496,18 +496,13 @@ BEGIN
 		END IF;
 
         EXECUTE format(
-			'SELECT COALESCE
-				(
-					(
-						SELECT row_to_json(%I)::jsonb - %L
-						FROM (
-							SELECT %s, * 
-							FROM (%s) d 
-							WHERE %s
-							LIMIT %s OFFSET %s
-						) %I
-					), ''{}''::jsonb
-				)',
+			'SELECT row_to_json(%I)::jsonb - %L
+				FROM (
+					SELECT %s, *
+					FROM (%s) d
+					WHERE %s
+					LIMIT %s OFFSET %s
+				) %I',
 			table_, 'id', id_column, query_, where_clause, limit_ - 1, offset_, table_
 		) INTO result;
 		
