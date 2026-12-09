@@ -30,25 +30,18 @@ from app.models import *
 from app.sta2rest import sta2rest
 from app.utils.utils import build_expand
 from geoalchemy2 import Geometry
-from sqlalchemy import (
-    asc,
-    case,
-    desc,
-    func,
-    literal,
-    literal_column,
-    select,
-    text,
-)
+from sqlalchemy import asc, case, desc, func, literal_column, select, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql.base import TIMESTAMP
 from sqlalchemy.dialects.postgresql.json import JSONB
 from sqlalchemy.dialects.postgresql.ranges import TSTZRANGE
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 from sqlalchemy.sql.expression import cast
-from sqlalchemy.sql.sqltypes import Integer, String, Text
+from sqlalchemy.sql.sqltypes import String, Text
+from sqlalchemy.types import NullType
 
 from .filter_visitor import FilterVisitor, resolve_field
+from .odata_query.exceptions import InvalidFieldException
 from .odata_query.grammar import ODataLexer, ODataParser
 from .sta_parser.ast import *
 from .sta_parser.visitor import Visitor
@@ -252,6 +245,11 @@ class NodeVisitor(Visitor):
             if navigation:
                 expand_identifier.identifier = navigation["target"]
                 relationship_attribute = navigation["relationship"]
+            elif (
+                original_identifier.replace("TravelTime", "")
+                not in sta2rest.STA2REST.ENTITY_MAPPING
+            ):
+                raise ValueError(f"Invalid $expand: {original_identifier}")
             else:
                 expand_identifier.identifier = (
                     sta2rest.STA2REST.convert_entity(original_identifier)
@@ -308,7 +306,9 @@ class NodeVisitor(Visitor):
                 ).property
 
                 if relationship_entity.direction.name == "ONETOMANY":
-                    fk_parent = relationship_entity.local_remote_pairs[0][1]
+                    fk_parent = sub_entity.__table__.c[
+                        relationship_entity.local_remote_pairs[0][1].name
+                    ]
                 elif relationship_entity.direction.name == "MANYTOONE":
                     parent_link_column = (
                         relationship_entity.local_remote_pairs[0][0].name
@@ -509,12 +509,15 @@ class NodeVisitor(Visitor):
             nav_link_attr = getattr(main_entity, nav_link_name, None)
             if nav_link_attr is not None:
                 return nav_link_attr
-        try:
-            return resolve_field(main_entity, field_name)
-        except AttributeError:
-            from .odata_query.exceptions import InvalidFieldException
 
+        try:
+            attr = resolve_field(main_entity, field_name)
+        except AttributeError:
             raise InvalidFieldException(field_name)
+
+        if not hasattr(attr, "name") or isinstance(attr.type, NullType):
+            raise InvalidFieldException(field_name)
+        return attr
 
     def visit_QueryNode(self, node: QueryNode):
         """
@@ -675,6 +678,7 @@ class NodeVisitor(Visitor):
                     entity_class = globals()[
                         identifier.replace("TravelTime", "")
                     ]
+                    query_class = globals()[identifier]
                     nested_entity_class = globals()[nested_identifier]
                     relationship_attribute = getattr(
                         current_identifier, "relationship_attribute", None
@@ -689,19 +693,22 @@ class NodeVisitor(Visitor):
                     ).property
 
                     filter_condition = None
-                    if relationship.direction.name == "MANYTOONE":
+                    if relationship.direction.name in (
+                        "MANYTOONE",
+                        "ONETOMANY",
+                    ):
                         local_column, remote_column = (
                             relationship.local_remote_pairs[0]
                         )
-                        filter_condition = local_column == remote_column
-                    elif relationship.direction.name == "ONETOMANY":
-                        local_column, remote_column = (
-                            relationship.local_remote_pairs[0]
+                        filter_condition = (
+                            query_class.__table__.c[local_column.name]
+                            == nested_entity_class.__table__.c[
+                                remote_column.name
+                            ]
                         )
-                        filter_condition = remote_column == local_column
                     else:
                         filter_condition = getattr(
-                            entity_class, "id"
+                            query_class, "id"
                         ) == relationship.secondary.columns.get(
                             f"{identifier.replace('TravelTime', '').lower()}_id"
                         )
@@ -980,7 +987,10 @@ class NodeVisitor(Visitor):
                     func.json_agg(
                         func.json_build_array(*main_query.columns),
                     ).label("dataArray"),
-                ).alias("main_query")
+                )
+                main_query = main_query.having(func.count() > 0).alias(
+                    "main_query"
+                )
 
         main_query = select(
             func.row_to_json(literal_column("main_query")).label("json")
@@ -1058,7 +1068,9 @@ def get_select_attr(attr, label, nested=False, as_of=None):
                     lower_bound == upper_bound,
                     func.to_char(lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                 ),
-                else_=func.to_char(lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+                else_=func.to_char(
+                    lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+                )
                 + "/"
                 + case(
                     (
@@ -1076,7 +1088,9 @@ def get_select_attr(attr, label, nested=False, as_of=None):
                     attr.isnot(None),
                     func.to_char(lower_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
                     + "/"
-                    + func.to_char(upper_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+                    + func.to_char(
+                        upper_bound, 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'
+                    ),
                 ),
                 else_=None,
             ).label(label)

@@ -43,7 +43,6 @@ class STA2REST:
 
     # Mapping from SensorThings entities to their corresponding database table names
     ENTITY_MAPPING = {
-        "Networks": "Network",
         "Commits": "Commit",
         "Things": "Thing",
         "Locations": "Location",
@@ -53,7 +52,6 @@ class STA2REST:
         "Observations": "Observation",
         "FeaturesOfInterest": "FeaturesOfInterest",
         "HistoricalLocations": "HistoricalLocation",
-        "Network": "Network",
         "Commit": "Commit",
         "Thing": "Thing",
         "Location": "Location",
@@ -66,7 +64,6 @@ class STA2REST:
     }
 
     COLLECTION_ENTITY_NAMES = {
-        "Networks",
         "Commits",
         "Things",
         "Locations",
@@ -77,6 +74,10 @@ class STA2REST:
         "FeaturesOfInterest",
         "HistoricalLocations",
     }
+
+    if NETWORK:
+        ENTITY_MAPPING.update({"Networks": "Network", "Network": "Network"})
+        COLLECTION_ENTITY_NAMES.add("Networks")
 
     SINGLE_ENTITY_NAMES = set(ENTITY_MAPPING) - COLLECTION_ENTITY_NAMES
 
@@ -457,6 +458,18 @@ class STA2REST:
             }
         )
 
+        if VERSIONING:
+            for entity in (
+                "Party",
+                "License",
+                "Campaign",
+                "ObservationGroup",
+                "Relation",
+            ):
+                DEFAULT_SELECT[f"{entity}TravelTime"] = DEFAULT_SELECT[
+                    entity
+                ] + ["system_time_validity"]
+
         SELECT_MAPPING.update(
             {
                 "displayName": "display_name",
@@ -539,6 +552,29 @@ class STA2REST:
         insert_navigation_link(
             DEFAULT_SELECT, "Observation", "subjects_navigation_link"
         )
+
+        if VERSIONING:
+            for entity, links in (
+                (
+                    "DatastreamTravelTime",
+                    (
+                        "party_navigation_link",
+                        "license_navigation_link",
+                        "campaign_navigation_link",
+                    ),
+                ),
+                ("ThingTravelTime", ("party_navigation_link",)),
+                (
+                    "ObservationTravelTime",
+                    (
+                        "observationgroup_navigation_link",
+                        "objects_navigation_link",
+                        "subjects_navigation_link",
+                    ),
+                ),
+            ):
+                for link in links:
+                    insert_navigation_link(DEFAULT_SELECT, entity, link)
 
     @staticmethod
     def clean_entity_name(entity: str) -> str:
@@ -639,7 +675,7 @@ class STA2REST:
 
         if query_ast.as_of:
             if query_ast.from_to:
-                raise Exception("AS_OF and FROM_TO cannot be used together")
+                raise ValueError("AS_OF and FROM_TO cannot be used together")
 
             local_timezone = datetime.now().astimezone().tzinfo
 
@@ -658,7 +694,7 @@ class STA2REST:
                 ).replace("+00:00", "Z")
 
             if isoparse(query_ast.as_of.value) > datetime.now(timezone.utc):
-                raise Exception("AS_OF value cannot be in the future")
+                raise ValueError("AS_OF value cannot be in the future")
 
             main_entity += "TravelTime"
             entities = [
@@ -673,6 +709,15 @@ class STA2REST:
             )
             if query_ast.expand:
                 for identifier in query_ast.expand.identifiers:
+                    # Aliased navigations (e.g. Relation/Subject) keep their relationship
+                    navigation = STA2REST.resolve_navigation(
+                        main_entity, identifier.identifier
+                    )
+                    if navigation:
+                        identifier.relationship_attribute = navigation[
+                            "relationship"
+                        ]
+                        identifier.identifier = navigation["target"]
                     identifier.identifier = STA2REST.ENTITY_MAPPING.get(
                         identifier.identifier, identifier.identifier
                     )
@@ -703,7 +748,7 @@ class STA2REST:
 
         if query_ast.from_to:
             if query_ast.as_of:
-                raise Exception("AS_OF and FROM_TO cannot be used together")
+                raise ValueError("AS_OF and FROM_TO cannot be used together")
 
             local_timezone = datetime.now().astimezone().tzinfo
 
@@ -736,7 +781,9 @@ class STA2REST:
             if isoparse(query_ast.from_to.value1) > isoparse(
                 query_ast.from_to.value2
             ):
-                raise Exception("FROM_TO value1 cannot be greater than value2")
+                raise ValueError(
+                    "FROM_TO value1 cannot be greater than value2"
+                )
 
             main_entity += "TravelTime"
             entities = [
@@ -775,7 +822,7 @@ class STA2REST:
                             else identifier.subquery
                         )
                 else:
-                    raise Exception(
+                    raise ValueError(
                         "Illegal operation: FROM_TO with expand is only valid for Commit"
                     )
 
@@ -879,6 +926,11 @@ class STA2REST:
         if DEBUG:
             print(query_ast)
 
+        if query_ast.result_format and main_entity != "Observation":
+            raise ValueError(
+                "Illegal operation: $resultFormat is only valid for /Observations"
+            )
+
         # Visit the query ast to convert it
         visitor = NodeVisitor(
             main_entity,
@@ -890,11 +942,6 @@ class STA2REST:
         )
         query_converted = visitor.visit(query_ast)
 
-        # Result format is allowed only for Observations
-        if query_ast.result_format and main_entity != "Observation":
-            raise Exception(
-                "Illegal operation: $resultFormat is only valid for /Observations"
-            )
         return query_converted
 
     @staticmethod
@@ -1007,7 +1054,7 @@ class STA2REST:
 
         if parts[-1] == "$ref":
             entity_name = parts[-2]
-        elif parts[-1] == "$value":
+        elif parts[-1] == "$value" and len(parts) >= 3:
             entity_name = parts[-3]
         else:
             entity_name = parts[-1]
@@ -1033,7 +1080,7 @@ class STA2REST:
                 entities.append(result)
             elif entity == "$ref":
                 if property_name:
-                    raise Exception(
+                    raise ValueError(
                         "Error parsing uri: $ref after property name"
                     )
                 ref = True
@@ -1041,7 +1088,7 @@ class STA2REST:
                 if property_name:
                     value = True
                 else:
-                    raise Exception(
+                    raise ValueError(
                         "Error parsing uri: $value without property name"
                     )
             else:

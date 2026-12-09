@@ -181,7 +181,50 @@ class Parser:
                         break
                 else:
                     break
-        return ast.ExpandNode(identifiers)
+        return ast.ExpandNode(self.merge_expand_identifiers(identifiers))
+
+    @staticmethod
+    def merge_expand_identifiers(identifiers):
+        """
+        Merge repeated expand paths into one node, e.g.
+        Datastreams/Sensor,Locations,Datastreams/ObservedProperty.
+        Options already set on the first occurrence win.
+        """
+        merged = {}
+        for identifier in identifiers:
+            first = merged.setdefault(identifier.identifier, identifier)
+            if first is identifier or identifier.subquery is None:
+                continue
+            if first.subquery is None:
+                first.subquery = identifier.subquery
+                continue
+            for option in (
+                "select",
+                "filter",
+                "orderby",
+                "skip",
+                "top",
+                "count",
+                "as_of",
+                "from_to",
+            ):
+                if getattr(first.subquery, option) is None:
+                    setattr(
+                        first.subquery,
+                        option,
+                        getattr(identifier.subquery, option),
+                    )
+            if identifier.subquery.expand:
+                if first.subquery.expand:
+                    first.subquery.expand.identifiers = (
+                        Parser.merge_expand_identifiers(
+                            first.subquery.expand.identifiers
+                            + identifier.subquery.expand.identifiers
+                        )
+                    )
+                else:
+                    first.subquery.expand = identifier.subquery.expand
+        return list(merged.values())
 
     def parse_select(self):
         """
