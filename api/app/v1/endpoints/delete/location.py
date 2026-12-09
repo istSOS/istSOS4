@@ -15,8 +15,7 @@
 
 from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
-from app.v1.endpoints.error_response import error_response
-from app.v1.endpoints.exceptions import BadRequest
+from app.v1.endpoints.exceptions import BadRequest, NotFound
 from app.v1.endpoints.functions import set_role
 from fastapi import APIRouter, Depends, Header, status
 from fastapi.responses import Response
@@ -72,10 +71,7 @@ async def delete_location(
             )
 
             if id_deleted is None:
-                return error_response(
-                    status.HTTP_404_NOT_FOUND,
-                    f"Location with id {location_id} not found",
-                )
+                raise NotFound(f"Location with id {location_id} not found")
 
             if current_user is not None:
                 await connection.execute("RESET ROLE;")

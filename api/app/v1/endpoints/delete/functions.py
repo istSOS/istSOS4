@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from app import AUTHORIZATION, VERSIONING
-from app.v1.endpoints.exceptions import BadRequest
+from app.v1.endpoints.exceptions import BadRequest, Forbidden
 from app.v1.endpoints.functions import insert_commit
 
 
@@ -49,7 +49,7 @@ async def set_commit(
 async def delete_entity(connection, entity_name, entity_id, obs=False):
     async with connection.transaction():
         if obs:
-            return await connection.fetchrow(
+            deleted = await connection.fetchrow(
                 f"""
                     DELETE FROM sensorthings."{entity_name}"
                     WHERE id = $1
@@ -57,14 +57,21 @@ async def delete_entity(connection, entity_name, entity_id, obs=False):
                 """,
                 entity_id,
             )
-        return await connection.fetchval(
-            f"""
-                DELETE FROM sensorthings."{entity_name}"
-                WHERE id = $1
-                RETURNING id;
-            """,
+        else:
+            deleted = await connection.fetchval(
+                f"""
+                    DELETE FROM sensorthings."{entity_name}"
+                    WHERE id = $1
+                    RETURNING id;
+                """,
+                entity_id,
+            )
+        if deleted is None and await connection.fetchval(
+            f'SELECT 1 FROM sensorthings."{entity_name}" WHERE id = $1',
             entity_id,
-        )
+        ):
+            raise Forbidden("Insufficient privileges.")
+        return deleted
 
 
 async def unlink_foi_from_location(connection, feature_of_interest_id):

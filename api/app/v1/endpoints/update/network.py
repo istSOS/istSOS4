@@ -20,11 +20,7 @@ from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse, Response
 
 from .functions import check_id_exists, set_commit, update_network_entity
-from .put import (
-    build_put_payload,
-    parse_body,
-    request_body_openapi_example,
-)
+from .put import build_put_payload, parse_body, request_body_openapi_example
 
 v1 = APIRouter()
 
@@ -82,10 +78,9 @@ async def update_network(
                     content={
                         "code": 404,
                         "type": "error",
-                        "message": "Sensor not found.",
+                        "message": "Network not found.",
                     },
                 )
-
 
             if not payload:
                 if current_user is not None:

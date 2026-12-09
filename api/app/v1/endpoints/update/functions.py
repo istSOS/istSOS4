@@ -106,7 +106,7 @@ async def update_entity(
         args = list(payload.values())
         if phenomenon_time is not None:
             args.append(phenomenon_time)
-        return await connection.fetchrow(
+        updated = await connection.fetchrow(
             f"""
                 UPDATE sensorthings."{entity_name}"
                 SET {set_clause}
@@ -115,14 +115,19 @@ async def update_entity(
             """,
             *args,
         )
-    await connection.fetchval(
-        f"""
-            UPDATE sensorthings."{entity_name}"
-            SET {set_clause}
-            WHERE id = {entity_id};
-        """,
-        *payload.values(),
-    )
+    else:
+        updated = await connection.fetchval(
+            f"""
+                UPDATE sensorthings."{entity_name}"
+                SET {set_clause}
+                WHERE id = {entity_id}
+                RETURNING id;
+            """,
+            *payload.values(),
+        )
+    if updated is None:
+        raise Forbidden("Insufficient privileges.")
+    return updated
 
 
 async def update_location_entity(
