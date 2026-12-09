@@ -155,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
     reset.add_argument(
         "--watermark",
         action="store_true",
-        help="also reset the global watermark",
+        help="also reset the global watermark and those of the Datastreams",
     )
     return parser
 
@@ -228,6 +228,7 @@ def run(args: argparse.Namespace, store: Store) -> int:
             )
         if args.watermark:
             store.save_watermark(None)
+            store.clear_datastream_watermarks()
             print("global watermark reset")
         store.commit()
         return 0

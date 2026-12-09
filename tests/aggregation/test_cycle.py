@@ -97,6 +97,7 @@ class FakeStore:
         self.committed_watermark = watermark
         self.pending_watermark = None
         self.pending_initialized = []
+        self.pending_datastream_watermarks = {}
         self.commits = 0
         self.locked_elsewhere = False
         self.lock_calls = []
@@ -147,6 +148,9 @@ class FakeStore:
     def save_watermark(self, watermark):
         self.pending_watermark = watermark
 
+    def save_datastream_watermark(self, ds, watermark):
+        self.pending_datastream_watermarks[ds] = watermark
+
     def commit(self):
         self.commits += 1
         self.rows.update(self.pending)
@@ -154,6 +158,9 @@ class FakeStore:
         for ds in self.pending_initialized:
             self.configs[ds] = replace(self.configs[ds], initialized=True)
         self.pending_initialized = []
+        for ds, watermark in self.pending_datastream_watermarks.items():
+            self.configs[ds] = replace(self.configs[ds], watermark=watermark)
+        self.pending_datastream_watermarks = {}
         if self.pending_watermark is not None:
             self.committed_watermark = self.pending_watermark
             self.pending_watermark = None
@@ -162,6 +169,7 @@ class FakeStore:
         self.pending = {}
         self.pending_initialized = []
         self.pending_watermark = None
+        self.pending_datastream_watermarks = {}
 
     def count(self, ds, interval):
         return sum(1 for d, i, start in self.rows if d == ds and i == interval)
@@ -327,16 +335,68 @@ def test_a_failing_datastream_keeps_the_watermark():
     assert not store.configs[21].initialized
 
 
-def test_without_any_saved_watermark_the_first_run_is_repeated():
+def test_a_failing_datastream_does_not_repeat_the_first_run_of_the_others():
+    # Fresh install, 21 always fails: the global watermark is never saved,
+    # but 20 continues from its own watermark instead of starting again.
     source = sampled_source()
     source.info[21] = DatastreamInfo(21, None, 0)
     store = FakeStore([config(20), config(21)], now=at(12, 5))
     run_cycle(store, source)
+    assert store.configs[20].watermark == at(12, 5)
+    assert store.configs[21].watermark is None
     store.now = at(12, 15)
     report = run_cycle(store, source)
-    assert report.datastreams[
-        0
-    ].initial  # no watermark yet: nothing to continue from
+    assert not report.datastreams[0].initial
+    assert not report.watermark_saved and store.committed_watermark is None
+    assert store.configs[20].watermark == at(12, 15)
+
+
+def test_a_failing_datastream_does_not_widen_the_window_of_the_others():
+    # Without versioning, a stuck global watermark from the day before would
+    # give every Datastream the daily window at every cycle.
+    source = sampled_source()  # 10:10 to 12:00 on the 25th
+    source.info[21] = DatastreamInfo(21, TEN, 0)
+    store = FakeStore([config(20), config(21)], now=at(23, 55))
+    run_cycle(store, source, changes=NO_VERSIONING)
+    assert store.committed_watermark == at(23, 55)
+    source.info[21] = DatastreamInfo(21, None, 0)  # 21 breaks
+    store.now = at(0, 5, day=26)
+    report = run_cycle(store, source, changes=NO_VERSIONING)
+    # first cycle of the day: the daily window reads the 25th again
+    assert report.datastreams[0].planned["PT1H"] > 0
+    store.now = at(0, 15, day=26)
+    report = run_cycle(store, source, changes=NO_VERSIONING)
+    assert not report.watermark_saved
+    assert store.committed_watermark == at(23, 55)
+    # 20 continues from its own watermark (00:05 on the 26th): short window
+    assert report.datastreams[0].planned["PT1H"] == 0
+
+
+def test_a_fixed_datastream_catches_up_from_its_last_success():
+    source = sampled_source()
+    source.info[21] = DatastreamInfo(21, TEN, 0)
+    for k in range(1, 13):
+        t = at(10) + TEN * k
+        source.add(21, Observation(t, 2.0), t + timedelta(seconds=30))
+    store = FakeStore([config(20), config(21)], now=at(12, 5))
+    run_cycle(store, source)
+    assert store.configs[21].watermark == at(12, 5)
+
+    source.info[21] = DatastreamInfo(21, None, 0)  # 21 breaks
+    # a correction to 21 while it is broken (written at 12:20)
+    source.add(21, Observation(at(11, 30), 50.0), at(12, 20))
+    store.now = at(12, 25)
+    run_cycle(store, source)
+    assert store.configs[21].watermark == at(12, 5)  # unchanged while failing
+    assert store.configs[20].watermark == at(12, 25)
+
+    source.info[21] = DatastreamInfo(21, TEN, 0)  # 21 fixed
+    store.now = at(12, 35)
+    report = run_cycle(store, source)
+    assert report.watermark_saved and store.configs[21].watermark == at(12, 35)
+    # the observation written while it was broken is picked up
+    assert not report.datastreams[1].initial
+    assert store.rows[(21, "PT1H", at(11))].sum_value == 6 * 2.0 + 50.0
 
 
 def test_a_failure_does_not_repeat_the_first_run_of_the_others():
