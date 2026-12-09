@@ -184,14 +184,7 @@ async def create_staplus_entity(
             headers={"location": header},
         )
     except InsufficientPrivilegeError:
-        return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content={
-                "code": 401,
-                "type": "error",
-                "message": "Insufficient privileges.",
-            },
-        )
+        raise
     except UniqueViolationError:
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,

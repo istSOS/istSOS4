@@ -14,10 +14,10 @@
 
 from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
-from app.v1.endpoints.exceptions import BadRequest
+from app.v1.endpoints.exceptions import BadRequest, NotFound
 from app.v1.endpoints.functions import set_role
 from fastapi import APIRouter, Depends, Header, status
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from .functions import delete_entity, set_commit
 
@@ -68,14 +68,7 @@ async def delete_network(
             id_deleted = await delete_entity(connection, "Network", network_id)
 
             if id_deleted is None:
-                return JSONResponse(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    content={
-                        "code": 404,
-                        "type": "error",
-                        "message": f"Network with id {network_id} not found",
-                    },
-                )
+                raise NotFound(f"Network with id {network_id} not found")
 
             if current_user is not None:
                 await connection.execute("RESET ROLE;")
