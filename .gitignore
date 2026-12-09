@@ -1,25 +1,32 @@
 # Python
+__pycache__/
 *.py[cod]
-.cache
-.venv
+.venv/
+.cache/
+.pytest_cache/
+.ipynb_checkpoints/
 
 # Local config & secrets
 .env
 *.pem
 *.key
-utils/**/**/*.yaml
+utils/**/*.yaml
+!utils/**/*.example.yaml
 
 # Generated output
-docs/mkdocs/site
-database/schemaspy
-logs/
+docs/mkdocs/site/
+database/schemaspy/
 dummy_data/benchmark-results/
+logs/
 *.log
-
-# Editors & agents
-.vscode
-.agents
-.codex
 log.txt
 
+# Editors & agents
+.vscode/
+.idea/
+.agents/
+.codex/
+.claude/settings.local.json
+
+# Data files
 *.xlsx
