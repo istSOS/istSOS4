@@ -382,3 +382,56 @@ def test_bucket_from_alignment_and_calculation():
         bucket, design_example(), sampled(), until=at(12)
     )
     assert result.bucket_start == at(10) and result.bucket_end == at(11)
+
+
+def test_interval_observations_follow_boundary_mode():
+    """Issue #260: right_closed assigns interval observations by end time."""
+    first_hour = Bucket(at(10), at(11))
+    second_hour = Bucket(at(11), at(12))
+    observations = [
+        Observation(
+            at(10) + TEN_MINUTES * k,
+            1.0,
+            GOOD,
+            at(10) + TEN_MINUTES * (k + 1),
+        )
+        for k in range(6)
+    ] + [
+        Observation(
+            at(11) + TEN_MINUTES * k,
+            10.0,
+            GOOD,
+            at(11) + TEN_MINUTES * (k + 1),
+        )
+        for k in range(6)
+    ]
+
+    r1 = calculate_bucket(first_hour, observations, sampled(), until=at(12))
+    r2 = calculate_bucket(second_hour, observations, sampled(), until=at(12))
+    assert (r1.count_value, r1.sum_value, r1.max_gap) == (6, 6.0, 0)
+    assert (r2.count_value, r2.sum_value, r2.max_gap) == (6, 60.0, 0)
+
+    left = sampled(boundary_mode="left_closed")
+    l1 = calculate_bucket(first_hour, observations, left, until=at(12))
+    l2 = calculate_bucket(second_hour, observations, left, until=at(12))
+    assert (l1.count_value, l1.sum_value, l1.max_gap) == (6, 6.0, 0)
+    assert (l2.count_value, l2.sum_value, l2.max_gap) == (6, 60.0, 0)
+
+
+def test_instant_at_boundary_preserves_right_and_left_closed():
+    first_hour = Bucket(at(10), at(11))
+    second_hour = Bucket(at(11), at(12))
+    instant = [Observation(at(11), 5.0, GOOD)]
+
+    assert (
+        calculate_bucket(first_hour, instant, sampled(), until=at(12)).sum_value
+        == 5.0
+    )
+    assert calculate_bucket(second_hour, instant, sampled(), until=at(12)) is None
+
+    left = sampled(boundary_mode="left_closed")
+    assert calculate_bucket(first_hour, instant, left, until=at(12)) is None
+    assert (
+        calculate_bucket(second_hour, instant, left, until=at(12)).sum_value
+        == 5.0
+    )

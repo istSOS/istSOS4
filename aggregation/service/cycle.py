@@ -240,8 +240,15 @@ def compute_plan(
         first = min(bucket.start for interval, bucket in window)
         last = min(max(bucket.end for interval, bucket in window), plan.until)
         observations = source.observations(datastream_id, first, last)
-        observations.sort(key=lambda observation: observation.phenomenon_time)
-        times = [observation.phenomenon_time for observation in observations]
+        observations.sort(
+            key=lambda observation: observation.time_for(
+                settings.boundary_mode
+            )
+        )
+        times = [
+            observation.time_for(settings.boundary_mode)
+            for observation in observations
+        ]
         for interval, bucket in window:
             low = bisect.bisect_left(times, bucket.start)
             high = bisect.bisect_right(times, bucket.end)
@@ -339,7 +346,8 @@ def process_datastream(
             initialized=True,
             previous_watermark=previous_watermark,
             observation_times=[
-                observation.phenomenon_time for observation in changed
+                observation.time_for(settings.boundary_mode)
+                for observation in changed
             ],
             domain_start=domain_start,
             reference_last=reference_last,
