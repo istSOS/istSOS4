@@ -30,15 +30,18 @@ class ThingTravelTime(Base):
     )
     datastream_navigation_link = Column("Datastreams@iot.navigationLink", Text)
     commit_navigation_link = Column("Commit@iot.navigationLink", Text)
+    party_navigation_link = Column("Party@iot.navigationLink", Text)
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=False)
     properties = Column(JSON)
     commit_id = Column(Integer)
+    party_id = Column(Integer)
 
     location = Column("Location")
     historicallocation = Column("HistoricalLocation")
     datastream = Column("Datastream")
     commit = Column("Commit")
+    party = Column("Party")
     system_time_validity = Column("systemTimeValidity", TSTZRANGE)
 
     __table_args__ = (

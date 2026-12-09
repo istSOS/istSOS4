@@ -14,7 +14,7 @@
 
 import re
 
-from app import POSTGRES_PORT_WRITE
+from app import POSTGRES_PORT_WRITE, STAPLUS
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.oauth import get_current_user
 from app.v1.endpoints.exceptions import BadRequest, Conflict
@@ -206,6 +206,16 @@ async def create_policies(connection, users, policies, name):
         "observation": "Observation",
         "featuresofinterest": "FeaturesOfInterest",
     }
+    if STAPLUS:
+        table_mapping.update(
+            {
+                "party": "Party",
+                "license": "License",
+                "campaign": "Campaign",
+                "observationgroup": "ObservationGroup",
+                "relation": "Relation",
+            }
+        )
 
     if not isinstance(users, list) or len(users) == 0:
         raise ValueError("Users list must not be empty")

@@ -431,6 +431,10 @@ BEGIN
                 tables := tables || ARRAY['Network'];
             END IF;
 
+            IF coalesce(current_setting('custom.staplus', true)::boolean, false) THEN
+                tables := tables || ARRAY['Party', 'License', 'Campaign', 'ObservationGroup', 'Relation'];
+            END IF;
+
             FOR tablename IN SELECT unnest(tables)
             LOOP
                 EXECUTE format(
@@ -466,6 +470,10 @@ BEGIN
 
             IF coalesce(current_setting('custom.network', true)::boolean, false) THEN
                 tables := tables || ARRAY['Network'];
+            END IF;
+
+            IF coalesce(current_setting('custom.staplus', true)::boolean, false) THEN
+                tables := tables || ARRAY['Party', 'License', 'Campaign', 'ObservationGroup', 'Relation'];
             END IF;
             
             FOR tablename IN SELECT unnest(tables)
@@ -503,6 +511,10 @@ BEGIN
 
             IF coalesce(current_setting('custom.network', true)::boolean, false) THEN
                 tables := tables || ARRAY['Network'];
+            END IF;
+
+            IF coalesce(current_setting('custom.staplus', true)::boolean, false) THEN
+                tables := tables || ARRAY['Party', 'License', 'Campaign', 'ObservationGroup', 'Relation'];
             END IF;
 
             FOR tablename IN SELECT unnest(tables)
@@ -580,6 +592,10 @@ BEGIN
                 tables := tables || ARRAY['Network'];
             END IF;
 
+            IF coalesce(current_setting('custom.staplus', true)::boolean, false) THEN
+                tables := tables || ARRAY['Party', 'License', 'Campaign', 'ObservationGroup', 'Relation'];
+            END IF;
+
             FOR tablename IN SELECT unnest(tables)
             LOOP
                 EXECUTE format(
@@ -624,6 +640,10 @@ BEGIN
 
             IF coalesce(current_setting('custom.network', true)::boolean, false) THEN
                 tables := tables || ARRAY['Network'];
+            END IF;
+
+            IF coalesce(current_setting('custom.staplus', true)::boolean, false) THEN
+                tables := tables || ARRAY['Party', 'License', 'Campaign', 'ObservationGroup', 'Relation'];
             END IF;
 
             FOR tablename IN SELECT unnest(tables)

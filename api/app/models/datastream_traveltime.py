@@ -35,6 +35,9 @@ class DatastreamTravelTime(Base):
     )
     commit_navigation_link = Column("Commit@iot.navigationLink", Text)
     network_navigation_link = Column("Network@iot.navigationLink", Text)
+    party_navigation_link = Column("Party@iot.navigationLink", Text)
+    license_navigation_link = Column("License@iot.navigationLink", Text)
+    campaign_navigation_link = Column("Campaigns@iot.navigationLink", Text)
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=False)
     unit_of_measurement = Column("unitOfMeasurement", JSON, nullable=False)
@@ -48,6 +51,8 @@ class DatastreamTravelTime(Base):
     observedproperty_id = Column(Integer)
     commit_id = Column(Integer)
     network_id = Column(Integer)
+    party_id = Column(Integer)
+    license_id = Column(Integer)
 
     thing = Column("Thing")
     sensor = Column("Sensor")
@@ -55,6 +60,9 @@ class DatastreamTravelTime(Base):
     observation = Column("Observation")
     commit = Column("Commit")
     network = Column("Network")
+    party = Column("Party")
+    license = Column("License")
+    campaign = Column("Campaign")
 
     system_time_validity = Column("systemTimeValidity", TSTZRANGE)
 

@@ -583,8 +583,7 @@ BEGIN
         SELECT '/ObservationGroups(' || $1.id || ')/Relations';
         $$ LANGUAGE SQL;
 
-        IF COALESCE(current_setting('custom.authorization', true)::boolean, false)
-            OR COALESCE(current_setting('custom.versioning', true)::boolean, false) THEN
+        IF COALESCE(current_setting('custom.authorization', true)::boolean, false) THEN
 
             ALTER TABLE sensorthings."Party"
             ADD COLUMN IF NOT EXISTS "commit_id" BIGINT
@@ -695,6 +694,26 @@ BEGIN
                 ELSE NULL
             END;
             $$ LANGUAGE SQL;
+
+            DECLARE
+                tbl text;
+                seq text;
+            BEGIN
+                FOR tbl IN SELECT unnest(ARRAY[
+                    'Party', 'License', 'Campaign', 'ObservationGroup', 'Relation',
+                    'Campaign_Datastream', 'Campaign_ObservationGroup',
+                    'ObservationGroup_Observation', 'Relation_ObservationGroup'
+                ]) LOOP
+                    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON sensorthings.%I TO "user"', tbl);
+                    EXECUTE format('GRANT SELECT ON sensorthings.%I TO "guest", "sensor", "qc"', tbl);
+                    IF tbl IN ('Party', 'License', 'Campaign', 'ObservationGroup', 'Relation') THEN
+                        seq := pg_get_serial_sequence(format('sensorthings.%I', tbl), 'id');
+                        EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO "user", "guest", "sensor", "qc"', seq);
+                        EXECUTE format('ALTER TABLE sensorthings.%I ENABLE ROW LEVEL SECURITY', tbl);
+                        EXECUTE format('CREATE POLICY %I ON sensorthings.%I FOR SELECT TO "guest" USING (true)', 'anonymous_' || tbl, tbl);
+                    END IF;
+                END LOOP;
+            END;
 
         END IF;
 

@@ -30,6 +30,11 @@ class ObservationTravelTime(Base):
     )
     datastream_navigation_link = Column("Datastream@iot.navigationLink", Text)
     commit_navigation_link = Column("Commit@iot.navigationLink", Text)
+    observationgroup_navigation_link = Column(
+        "ObservationGroups@iot.navigationLink", Text
+    )
+    objects_navigation_link = Column("Objects@iot.navigationLink", Text)
+    subjects_navigation_link = Column("Subjects@iot.navigationLink", Text)
     phenomenon_time_start = Column("phenomenonTimeStart", TIMESTAMP)
     phenomenon_time_end = Column("phenomenonTimeEnd", TIMESTAMP)
     result_time = Column("resultTime", TIMESTAMP, nullable=False)
@@ -48,6 +53,9 @@ class ObservationTravelTime(Base):
     featuresofinterest = Column("FeaturesOfInterest")
     datastream = Column("Datastream")
     commit = Column("Commit")
+    observationgroup = Column("ObservationGroup")
+    objects = Column("Objects")
+    subjects = Column("Subjects")
     system_time_validity = Column("systemTimeValidity", TSTZRANGE)
 
     __table_args__ = (

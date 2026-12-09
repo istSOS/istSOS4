@@ -151,6 +151,7 @@ AS $body$
 DECLARE
     tablename text;
     tables text[];
+    fn record;
 BEGIN
 
     RESET ROLE;
@@ -177,6 +178,10 @@ BEGIN
     -- Conditionally add Network
     IF current_setting('custom.network')::boolean THEN
         tables := tables || ARRAY['Network'];
+    END IF;
+
+    IF COALESCE(current_setting('custom.staplus', true)::boolean, false) THEN
+        tables := tables || ARRAY['Party', 'License', 'Campaign', 'ObservationGroup', 'Relation'];
     END IF;
 
     -- Loop through each table in the original schema in the correct order
@@ -346,6 +351,27 @@ BEGIN
         $$ LANGUAGE SQL;
     END IF;
 
+
+    IF COALESCE(current_setting('custom.staplus', true)::boolean, false) THEN
+        FOR fn IN
+            SELECT p.proname, c.relname, p.prosrc, pg_get_function_result(p.oid) AS rettype
+            FROM pg_proc p
+            JOIN pg_type t ON t.oid = p.proargtypes[0]
+            JOIN pg_class c ON c.oid = t.typrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE p.pronargs = 1
+              AND n.nspname = original_schema
+              AND c.relname IN ('Thing', 'Datastream', 'Observation', 'Party', 'License', 'Campaign', 'ObservationGroup', 'Relation')
+              AND p.proname LIKE '%@iot.%'
+        LOOP
+            IF to_regprocedure(format('%I(%I.%I)', fn.proname, original_schema, fn.relname || '_traveltime')) IS NULL THEN
+                EXECUTE format(
+                    'CREATE FUNCTION %I(%I.%I) RETURNS %s AS %L LANGUAGE SQL',
+                    fn.proname, original_schema, fn.relname || '_traveltime', fn.rettype, fn.prosrc
+                );
+            END IF;
+        END LOOP;
+    END IF;
 
     RAISE NOTICE 'Schema % is now versionized.', original_schema;
 END;
@@ -577,6 +603,119 @@ BEGIN
                     SELECT '/Commits(' || $1.id || ')/Networks';
                 $$ LANGUAGE SQL;
             END IF;
+
+            IF COALESCE(current_setting('custom.staplus', true)::boolean, false) THEN
+
+                ALTER TABLE sensorthings."Party"
+                ADD COLUMN IF NOT EXISTS "commit_id" BIGINT
+                REFERENCES sensorthings."Commit"(id) ON DELETE CASCADE;
+
+                ALTER TABLE sensorthings."License"
+                ADD COLUMN IF NOT EXISTS "commit_id" BIGINT
+                REFERENCES sensorthings."Commit"(id) ON DELETE CASCADE;
+
+                ALTER TABLE sensorthings."Campaign"
+                ADD COLUMN IF NOT EXISTS "commit_id" BIGINT
+                REFERENCES sensorthings."Commit"(id) ON DELETE CASCADE;
+
+                ALTER TABLE sensorthings."ObservationGroup"
+                ADD COLUMN IF NOT EXISTS "commit_id" BIGINT
+                REFERENCES sensorthings."Commit"(id) ON DELETE CASCADE;
+
+                ALTER TABLE sensorthings."Relation"
+                ADD COLUMN IF NOT EXISTS "commit_id" BIGINT
+                REFERENCES sensorthings."Commit"(id) ON DELETE CASCADE;
+
+                CREATE INDEX IF NOT EXISTS "idx_party_commit_id"
+                ON sensorthings."Party" USING btree ("commit_id" ASC NULLS LAST);
+
+                CREATE INDEX IF NOT EXISTS "idx_license_commit_id"
+                ON sensorthings."License" USING btree ("commit_id" ASC NULLS LAST);
+
+                CREATE INDEX IF NOT EXISTS "idx_campaign_commit_id"
+                ON sensorthings."Campaign" USING btree ("commit_id" ASC NULLS LAST);
+
+                CREATE INDEX IF NOT EXISTS "idx_observationgroup_commit_id"
+                ON sensorthings."ObservationGroup" USING btree ("commit_id" ASC NULLS LAST);
+
+                CREATE INDEX IF NOT EXISTS "idx_relation_commit_id"
+                ON sensorthings."Relation" USING btree ("commit_id" ASC NULLS LAST);
+
+                CREATE OR REPLACE FUNCTION "Commit@iot.navigationLink"(sensorthings."Party") RETURNS text AS $$
+                SELECT CASE
+                    WHEN $1.commit_id IS NOT NULL THEN '/Parties(' || $1.id || ')/Commit(' || $1.commit_id || ')'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Commit@iot.navigationLink"(sensorthings."License") RETURNS text AS $$
+                SELECT CASE
+                    WHEN $1.commit_id IS NOT NULL THEN '/Licenses(' || $1.id || ')/Commit(' || $1.commit_id || ')'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Commit@iot.navigationLink"(sensorthings."Campaign") RETURNS text AS $$
+                SELECT CASE
+                    WHEN $1.commit_id IS NOT NULL THEN '/Campaigns(' || $1.id || ')/Commit(' || $1.commit_id || ')'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Commit@iot.navigationLink"(sensorthings."ObservationGroup") RETURNS text AS $$
+                SELECT CASE
+                    WHEN $1.commit_id IS NOT NULL THEN '/ObservationGroups(' || $1.id || ')/Commit(' || $1.commit_id || ')'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Commit@iot.navigationLink"(sensorthings."Relation") RETURNS text AS $$
+                SELECT CASE
+                    WHEN $1.commit_id IS NOT NULL THEN '/Relations(' || $1.id || ')/Commit(' || $1.commit_id || ')'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Parties@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
+                SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM sensorthings."Party" WHERE commit_id = $1.id)
+                    THEN '/Commits(' || $1.id || ')/Parties'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Licenses@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
+                SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM sensorthings."License" WHERE commit_id = $1.id)
+                    THEN '/Commits(' || $1.id || ')/Licenses'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Campaigns@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
+                SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM sensorthings."Campaign" WHERE commit_id = $1.id)
+                    THEN '/Commits(' || $1.id || ')/Campaigns'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "ObservationGroups@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
+                SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM sensorthings."ObservationGroup" WHERE commit_id = $1.id)
+                    THEN '/Commits(' || $1.id || ')/ObservationGroups'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+
+                CREATE OR REPLACE FUNCTION "Relations@iot.navigationLink"(sensorthings."Commit") RETURNS text AS $$
+                SELECT CASE
+                    WHEN EXISTS (SELECT 1 FROM sensorthings."Relation" WHERE commit_id = $1.id)
+                    THEN '/Commits(' || $1.id || ')/Relations'
+                    ELSE NULL
+                END;
+                $$ LANGUAGE SQL;
+            END IF;
         END IF;
 
         -- Finally, set up schema versioning
@@ -634,6 +773,13 @@ BEGIN
             ALTER VIEW sensorthings."Observation_traveltime" SET (security_invoker = on);
             IF current_setting('custom.network')::boolean THEN
                 ALTER VIEW sensorthings."Network_traveltime" SET (security_invoker = on);
+            END IF;
+            IF COALESCE(current_setting('custom.staplus', true)::boolean, false) THEN
+                ALTER VIEW sensorthings."Party_traveltime" SET (security_invoker = on);
+                ALTER VIEW sensorthings."License_traveltime" SET (security_invoker = on);
+                ALTER VIEW sensorthings."Campaign_traveltime" SET (security_invoker = on);
+                ALTER VIEW sensorthings."ObservationGroup_traveltime" SET (security_invoker = on);
+                ALTER VIEW sensorthings."Relation_traveltime" SET (security_invoker = on);
             END IF;
 
         END IF;
