@@ -84,6 +84,15 @@ def parse_mask(value) -> int | None:
     return None
 
 
+def is_no_data(value) -> bool:
+    """True for the mask 0, which QC writes for an observation without data
+    (e.g. the 999.9 that qc_historical FILL_MISSING creates).
+
+    Only 0 itself: istSOS2 codes such as 100 also have a 00 data pair.
+    """
+    return parse_mask(value) == 0
+
+
 def check_level(checks: tuple[int, ...]) -> int:
     """Level 0-3 from the check pairs (unused pairs are ignored)."""
     statuses = {pair for pair in checks if pair != UNUSED}
