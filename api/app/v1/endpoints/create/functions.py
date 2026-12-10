@@ -475,20 +475,9 @@ async def insert_observation_entity(
         check_missing_properties(payload, ["Datastream"])
 
         if features_of_interest_id is not None:
-            select_query = """
-                SELECT last_foi_id
-                FROM sensorthings."Datastream"
-                WHERE id = $1::bigint;
-            """
-            last_foi_id = await connection.fetchval(
-                select_query, payload["datastream_id"]
+            await update_datastream_last_foi_id(
+                connection, features_of_interest_id, payload["datastream_id"]
             )
-            if last_foi_id != features_of_interest_id:
-                await update_datastream_last_foi_id(
-                    connection,
-                    features_of_interest_id,
-                    payload["datastream_id"],
-                )
             payload.pop("FeatureOfInterest", None)
             payload["featuresofinterest_id"] = features_of_interest_id
         elif "FeatureOfInterest" in payload:
@@ -499,20 +488,11 @@ async def insert_observation_entity(
                 check_iot_id_in_payload(
                     payload["FeatureOfInterest"], "FeatureOfInterest"
                 )
-                select_query = """
-                    SELECT last_foi_id
-                    FROM sensorthings."Datastream"
-                    WHERE id = $1::bigint;
-                """
-                last_foi_id = await connection.fetchval(
-                    select_query, payload["datastream_id"]
+                await update_datastream_last_foi_id(
+                    connection,
+                    features_of_interest_id,
+                    payload["datastream_id"],
                 )
-                if last_foi_id != features_of_interest_id:
-                    await update_datastream_last_foi_id(
-                        connection,
-                        features_of_interest_id,
-                        payload["datastream_id"],
-                    )
             else:
                 features_of_interest_id, _ = (
                     await insert_feature_of_interest_entity(
@@ -583,14 +563,34 @@ async def insert_network_entity(connection, payload, commit_id):
 
 
 async def update_datastream_last_foi_id(conn, foi_id, datastream_id):
-    async with conn.transaction():
-        update_query = """
-            UPDATE sensorthings."Datastream"
-            SET last_foi_id = $1::bigint
-            WHERE id = $2::bigint;
-        """
-        await conn.execute(update_query, foi_id, datastream_id)
-        await update_datastream_observedArea(conn, datastream_id, foi_id)
+    """Record foi_id as the Datastream's last FoI and grow observedArea to it.
+
+    One statement, and it writes only when needed: when foi_id differs from
+    last_foi_id, or when observedArea is NULL (deleting every Observation of
+    a Datastream resets observedArea but keeps last_foi_id). Callers no longer
+    check last_foi_id or look for existing Observations first.
+    """
+    aggregate = (
+        "ST_ConvexHull" if ST_AGGREGATE == "CONVEX_HULL" else "ST_Envelope"
+    )
+    await conn.execute(
+        f"""
+            UPDATE sensorthings."Datastream" d
+            SET last_foi_id = f.id,
+                "observedArea" = {aggregate}(
+                    ST_Collect(d."observedArea", f.feature)
+                )
+            FROM sensorthings."FeaturesOfInterest" f
+            WHERE d.id = $2::bigint
+              AND f.id = $1::bigint
+              AND (
+                  d.last_foi_id IS DISTINCT FROM f.id
+                  OR d."observedArea" IS NULL
+              );
+        """,
+        foi_id,
+        datastream_id,
+    )
 
 
 async def generate_feature_of_interest(payload, connection, commit_id=None):
@@ -617,7 +617,9 @@ async def generate_feature_of_interest(payload, connection, commit_id=None):
                 l."encodingType",
                 ST_AsGeoJSON(l.location) AS location,
                 l.properties,
-                l.gen_foi_id
+                l.gen_foi_id,
+                d.last_foi_id,
+                d."observedArea" IS NULL AS observed_area_missing
             FROM
                 sensorthings."Datastream" d
             JOIN
@@ -698,67 +700,17 @@ async def generate_feature_of_interest(payload, connection, commit_id=None):
             # lost the create race and re-read the now-stamped gen_foi_id).
             gen_foi_id = row["gen_foi_id"]
 
-            select_query = """
-                SELECT last_foi_id
-                FROM sensorthings."Datastream"
-                WHERE id = $1::bigint;
-            """
-            last_foi_id = await connection.fetchval(
-                select_query, payload["datastream_id"]
-            )
-
-            select_query = """
-                SELECT id
-                FROM sensorthings."Observation"
-                WHERE "datastream_id" = $1::bigint
-                LIMIT 1;
-            """
-            observation_ids = await connection.fetch(
-                select_query, payload["datastream_id"]
-            )
-
-            if last_foi_id is None or not observation_ids:
+            # last_foi_id and observedArea come with the Location row, so the
+            # usual case (same FoI as the previous Observation) costs no query.
+            if (
+                row["last_foi_id"] != gen_foi_id
+                or row["observed_area_missing"]
+            ):
                 await update_datastream_last_foi_id(
                     connection, gen_foi_id, payload["datastream_id"]
                 )
 
             payload["featuresofinterest_id"] = gen_foi_id
-
-
-async def update_datastream_observedArea(conn, datastream_id, foi_id):
-    async with conn.transaction():
-        if ST_AGGREGATE == "CONVEX_HULL":
-            update_query = """
-                UPDATE sensorthings."Datastream"
-                SET "observedArea" = ST_ConvexHull(
-                    ST_Collect(
-                        "observedArea",
-                        (
-                            SELECT "feature"
-                            FROM sensorthings."FeaturesOfInterest"
-                            WHERE id = $1
-                        )
-                    )
-                )
-                WHERE id = $2;
-            """
-        else:
-            update_query = """
-                UPDATE sensorthings."Datastream"
-                SET "observedArea" = ST_Envelope(
-                    ST_Collect(
-                        "observedArea",
-                        (
-                            SELECT "feature"
-                            FROM sensorthings."FeaturesOfInterest"
-                            WHERE id = $1
-                        )
-                    )
-                )
-                WHERE id = $2;
-            """
-
-        await conn.execute(update_query, foi_id, datastream_id)
 
 
 async def manage_thing_location_with_historical_location(

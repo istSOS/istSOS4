@@ -406,26 +406,8 @@ async def get_foi_id(datastream_id, conn, commit_id=None):
 
                 return foi_id
             else:
-                select_query = """
-                    SELECT last_foi_id
-                    FROM sensorthings."Datastream"
-                    WHERE id = $1::bigint;
-                """
-                last_foi_id = await conn.fetchval(select_query, datastream_id)
-
-                select_query = """
-                    SELECT id
-                    FROM sensorthings."Observation"
-                    WHERE "datastream_id" = $1::bigint
-                    LIMIT 1;
-                """
-                observation_ids = await conn.fetch(select_query, datastream_id)
-
-                if last_foi_id is None or not observation_ids:
-                    await update_datastream_last_foi_id(
-                        conn, gen_foi_id, datastream_id
-                    )
-
+                # insertBulkObservation records the FoI on the Datastream
+                # after the insert (update_datastream_last_foi_id).
                 return gen_foi_id
         else:
             # Empty result has two distinct causes; the old message assumed only
