@@ -73,23 +73,15 @@ class TestErrorHandling:
             resp.status_code == 404
         ), f"Unknown collection must return 404, got {resp.status_code}"
 
-    @pytest.mark.parametrize(
-        "collection, entity, parent",
-        [
-            ("Commits", "Commit", "Things"),
-            ("Networks", "Network", "Datastreams"),
-        ],
-    )
-    def test_disabled_collection_returns_404(
-        self, client, collection, entity, parent
-    ):
-        """req/resource-path — Commit/Network only exist when versioning /
-        authorization / network support is enabled. When disabled, addressing
-        them is an unknown collection or property: 404, not 5xx.
+    def test_disabled_commit_returns_404(self, client):
+        """req/resource-path — Commit only exists when versioning or
+        authorization is enabled. When disabled, addressing it is an unknown
+        collection or property: 404, not 5xx.
 
         Does not use the `seed` fixture, so it skips cleanly on servers where
-        the entity is enabled (the seed cannot be created with NETWORK=1).
+        Commit is enabled.
         """
+        collection, entity, parent = "Commits", "Commit", "Things"
         if client.get(collection).status_code == 200:
             pytest.skip(f"{entity} is enabled on this server")
 

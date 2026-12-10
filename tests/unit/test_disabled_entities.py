@@ -25,45 +25,35 @@ def uri(path):
     return f"/istsos4{VERSION}/{path}"
 
 
-class DisabledEntitiesTest(unittest.TestCase):
-    def flags(self, network=False, versioning=False, authorization=False):
+class DisabledCommitTest(unittest.TestCase):
+    def flags(self, versioning=False, authorization=False):
         return (
-            patch(f"{MODULE}.NETWORK", network),
             patch(f"{MODULE}.VERSIONING", versioning),
             patch(f"{MODULE}.AUTHORIZATION", authorization),
         )
 
-    def test_disabled_collections_are_unknown(self):
-        n, v, a = self.flags()
-        with n, v, a:
-            for path in ("Networks", "Networks(1)", "Commits", "Commits(1)"):
+    def test_disabled_commit_is_unknown(self):
+        v, a = self.flags()
+        with v, a:
+            for path in ("Commits", "Commits(1)", "Things(1)/Commit"):
                 with self.subTest(path=path):
                     with self.assertRaises(InvalidCollectionException):
                         STA2REST.parse_uri(uri(path))
 
-    def test_disabled_navigation_is_unknown(self):
-        n, v, a = self.flags()
-        with n, v, a:
-            for path in ("Datastreams(1)/Network", "Things(1)/Commit"):
-                with self.subTest(path=path):
-                    with self.assertRaises(InvalidCollectionException):
-                        STA2REST.parse_uri(uri(path))
-
-    def test_enabled_entities_still_parse(self):
-        cases = [
-            (self.flags(network=True), "Networks(1)", ("Network", "1")),
-            (self.flags(versioning=True), "Commits", ("Commit", None)),
-            (self.flags(authorization=True), "Commits", ("Commit", None)),
-        ]
-        for (n, v, a), path, expected in cases:
-            with self.subTest(path=path), n, v, a:
+    def test_enabled_commit_still_parses(self):
+        for v, a in (
+            self.flags(versioning=True),
+            self.flags(authorization=True),
+        ):
+            with self.subTest(), v, a:
                 self.assertEqual(
-                    expected, STA2REST.parse_uri(uri(path))["entity"]
+                    ("Commit", None),
+                    STA2REST.parse_uri(uri("Commits"))["entity"],
                 )
 
     def test_other_entities_unaffected(self):
-        n, v, a = self.flags()
-        with n, v, a:
+        v, a = self.flags()
+        with v, a:
             result = STA2REST.parse_uri(uri("Things(1)/Datastreams"))
             self.assertEqual(("Datastream", None), result["entity"])
 

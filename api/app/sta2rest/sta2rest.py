@@ -764,11 +764,9 @@ class STA2REST:
         else:
             return None
 
-        # Network and Commit only exist when their feature is enabled;
-        # otherwise they are unknown, also as a navigation segment
-        if (entity == "Network" and not NETWORK) or (
-            entity == "Commit" and not (VERSIONING or AUTHORIZATION)
-        ):
+        # Commit only exists when versioning or authorization is enabled;
+        # otherwise it is unknown, also as a navigation segment
+        if entity == "Commit" and not (VERSIONING or AUTHORIZATION):
             raise InvalidCollectionException(name)
 
         return (entity, id)
