@@ -224,6 +224,17 @@ class TestQueryStatusCode:
         resp = client.get(path, params={"$filter": flt})
         self.assert_400_with_error_body(resp, f"$filter={flt}")
 
+    @pytest.mark.parametrize("option", ["$top", "$skip"])
+    def test_out_of_range_number_returns_400(self, client, seed, option):
+        """req/request-data/query-status-code — a $top/$skip value too large
+        for the database (bigint out of range) is a client error: 400, not
+        500.
+        """
+        resp = client.get(
+            "Observations", params={option: "99999999999999999999"}
+        )
+        self.assert_400_with_error_body(resp, f"{option}=99999999999999999999")
+
     def test_400_body_is_not_stacktrace(self, client, seed):
         """req/request-data/query-status-code — the 400 error body must be a
         structured JSON error, not an HTML/text stacktrace.
