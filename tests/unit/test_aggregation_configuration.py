@@ -3,8 +3,11 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app.db.asyncpg_db import get_pool
+from app.v1 import api
 from app.v1.endpoints import aggregation_functions as configurations
 from app.v1.endpoints.exceptions import BadRequest, Forbidden
+from fastapi.testclient import TestClient
 
 
 def create(**overrides):
@@ -196,6 +199,43 @@ def test_times_need_a_timezone_and_an_order():
         create(
             startTime="2026-01-01T00:00:00Z", endTime="2026-01-01T00:00:00Z"
         )
+
+
+@pytest.mark.parametrize("field", ["startTime", "endTime"])
+@pytest.mark.parametrize(
+    "value",
+    ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"],
+)
+def test_time_outside_utc_range_is_bad_request(monkeypatch, field, value):
+    """An unrepresentable UTC conversion is a client error before DB access."""
+    monkeypatch.setitem(api.v1.dependency_overrides, get_pool, lambda: None)
+    response = TestClient(api.v1, raise_server_exceptions=False).post(
+        "/Aggregations",
+        json={"datastreamId": 7, "minInputQuality": 2, field: value},
+    )
+    assert response.status_code == 400
+    assert field in response.json()["message"]
+
+
+@pytest.mark.parametrize("field", ["startTime", "endTime"])
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        ("0001-01-01T00:00:00Z", datetime.min.replace(tzinfo=UTC)),
+        (
+            "9999-12-31T23:59:59.999999Z",
+            datetime.max.replace(tzinfo=UTC),
+        ),
+        ("0001-01-01T01:00:00+01:00", datetime.min.replace(tzinfo=UTC)),
+        (
+            "9999-12-31T22:59:59.999999-01:00",
+            datetime.max.replace(tzinfo=UTC),
+        ),
+    ],
+)
+def test_representable_utc_time_boundaries(field, value, expected):
+    """Both UTC limits remain valid, including equivalent offset inputs."""
+    assert create(**{field: value})[field] == expected
 
 
 def test_missing_values():
