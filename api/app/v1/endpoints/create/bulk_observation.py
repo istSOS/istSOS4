@@ -28,6 +28,7 @@ from app.v1.endpoints.delete.filtered_delete_observation import (
 )
 from app.v1.endpoints.exceptions import BadRequest
 from app.v1.endpoints.functions import (
+    COLUMN_TYPES,
     get_observation_type,
     set_role,
     update_datastream_time_ranges,
@@ -135,6 +136,15 @@ async def bulk_observations(
                 if "featureOfInterest" in components:
                     raise ValueError(
                         "This method does not support 'featureOfInterest' in components. It will support in future."
+                    )
+                if not data_array:
+                    raise ValueError("dataArray must not be empty.")
+                if not all(
+                    isinstance(row, list) and len(row) == len(components)
+                    for row in data_array
+                ):
+                    raise ValueError(
+                        f"Each dataArray row needs {len(components)} values, as in components."
                     )
 
                 foi_id = await get_foi_id(
@@ -272,20 +282,32 @@ async def insertBulkObservation(
         if (VERSIONING or AUTHORIZATION) and commit_id is not None:
             cols.append("commit_id")
 
-        column_names = ", ".join(f'"{col}"' for col in cols)
+        types = {
+            **COLUMN_TYPES,
+            "datastream_id": "bigint",
+            "featuresofinterest_id": "bigint",
+            "commit_id": "bigint",
+        }
+        unsupported = [col for col in cols if col not in types]
+        if unsupported:
+            raise ValueError(
+                f"Unsupported components: {', '.join(unsupported)}."
+            )
 
-        values_placeholders = ", ".join(
-            f"({', '.join(['$' + str(i + 1 + j * len(data[0])) for i in range(len(data[0]))])})"
-            for j in range(len(data))
+        column_names = ", ".join(f'"{col}"' for col in cols)
+        # One array per column: the number of parameters does not grow
+        # with the rows (a statement takes at most 32767).
+        arrays = ", ".join(
+            f"${i + 1}::{types[col]}[]" for i, col in enumerate(cols)
         )
 
         query = f"""
             INSERT INTO sensorthings."Observation"
             ({column_names})
-            VALUES {values_placeholders};
+            SELECT * FROM unnest({arrays});
         """
 
-        flattened_values = [item for row in data for item in row]
+        column_values = [list(values) for values in zip(*data)]
 
         if force and ph_min_start is not None:
             existing_ids = [
@@ -305,7 +327,7 @@ async def insertBulkObservation(
             if existing_ids:
                 await delete_observations_by_ids(conn, existing_ids)
 
-        await conn.execute(query, *flattened_values)
+        await conn.execute(query, *column_values)
 
         await update_datastream_time_ranges(
             conn,

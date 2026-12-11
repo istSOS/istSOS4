@@ -24,6 +24,7 @@ from app.utils.utils import (
 )
 from app.v1.endpoints.exceptions import BadRequest, NotFound
 from app.v1.endpoints.functions import (
+    COLUMN_TYPES,
     get_observation_type,
     set_role,
     update_datastream_time_ranges,
@@ -56,21 +57,6 @@ COMPONENTS = (
     "validTime",
     "parameters",
 )
-
-# SQL type of each Observation column the components set, for unnest.
-COLUMN_TYPES = {
-    "phenomenonTimeStart": "timestamptz",
-    "phenomenonTimeEnd": "timestamptz",
-    "resultType": "int",
-    "resultNumber": "float8",
-    "resultBoolean": "boolean",
-    "resultString": "text",
-    "resultJSON": "jsonb",
-    "resultTime": "timestamptz",
-    "resultQuality": "jsonb",
-    "validTime": "tstzrange",
-    "parameters": "jsonb",
-}
 
 PAYLOAD_EXAMPLE = [
     {
