@@ -609,3 +609,40 @@ def test_two_years_first_run_plan_is_grouped_quickly():
     assert sum(len(window) for window in windows) == sum(
         len(found) for found in plan.buckets.values()
     )
+
+
+def test_cycle_slices_and_plans_interval_observations_by_boundary_mode():
+    source = FakeSource()
+    source.info[40] = DatastreamInfo(40, TEN, 0)
+    for k in range(6):
+        start = at(10) + TEN * k
+        source.add(
+            40,
+            Observation(start, 1.0, phenomenon_time_end=start + TEN),
+            start + TEN,
+        )
+    for k in range(6):
+        start = at(11) + TEN * k
+        source.add(
+            40,
+            Observation(start, 10.0, phenomenon_time_end=start + TEN),
+            start + TEN,
+        )
+
+    store = FakeStore([config(40, start_time=at(10))], now=at(12, 5))
+    report = run_cycle(store, source)
+    assert report.ok
+    assert store.rows[(40, "PT1H", at(10))].sum_value == 6.0
+    assert store.rows[(40, "PT1H", at(11))].sum_value == 60.0
+
+    # Incremental update with an interval starting at 12:00 and ending at 12:10
+    source.add(
+        40,
+        Observation(at(12), 5.0, phenomenon_time_end=at(12, 10)),
+        at(12, 11),
+    )
+    store.now = at(12, 15)
+    inc = run_cycle(store, source)
+    assert inc.ok
+    assert inc.datastreams[0].planned["PT1H"] == 1
+    assert store.rows[(40, "PT1H", at(12))].sum_value == 5.0

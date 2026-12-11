@@ -111,7 +111,7 @@ def test_duplicates_from_shifted_pages_are_removed():
     assert len(result) == 2
 
 
-def test_interval_phenomenon_time_uses_its_start():
+def test_interval_phenomenon_time_uses_its_start_and_preserves_end():
     client = FakeClient(
         [
             api_observation(
@@ -125,6 +125,15 @@ def test_interval_phenomenon_time_uses_its_start():
         datetime(2026, 11, 25, 11, tzinfo=CET),
     )
     assert result[0].phenomenon_time == datetime(2026, 11, 25, 10, tzinfo=CET)
+    assert result[0].phenomenon_time_end == datetime(
+        2026, 11, 25, 10, 10, tzinfo=CET
+    )
+    assert result[0].time_for("right_closed") == datetime(
+        2026, 11, 25, 10, 10, tzinfo=CET
+    )
+    assert result[0].time_for("left_closed") == datetime(
+        2026, 11, 25, 10, tzinfo=CET
+    )
 
 
 def test_changed_observations_filter_on_system_time():

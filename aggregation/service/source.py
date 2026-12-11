@@ -148,11 +148,13 @@ class Source:
                 if item.iot_id in seen:
                     continue
                 seen.add(item.iot_id)
+                phenomenon_time = item.phenomenon_time
                 result.append(
                     Observation(
-                        instant_of(item.phenomenon_time),
+                        instant_of(phenomenon_time),
                         item.result,
                         item.result_quality,
+                        getattr(phenomenon_time, "end", None),
                     )
                 )
                 added += 1
