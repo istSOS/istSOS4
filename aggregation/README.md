@@ -129,7 +129,9 @@ The evaluation limit (`evaluation_limit`) is the watermark, limited by
 
 Each observation is classified (`classify`):
 
-- **missing:** not numeric, NULL, or one of `missing_values`;
+- **missing:** not numeric, NULL, one of `missing_values`, or with
+  `resultQuality` 0, the no-data mask written by QC (e.g. the 999.9 that
+  qc_historical `FILL_MISSING` creates), also with `ignore_quality`;
 - **rejected:** numeric, but quality below `min_input_quality` (unless
   `ignore_quality`);
 - **accepted:** used by the statistics.
