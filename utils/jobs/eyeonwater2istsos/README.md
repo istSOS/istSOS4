@@ -2,16 +2,20 @@
 
 Imports [EyeOnWater](https://www.eyeonwater.org) citizen-science observations
 into istSOS4: one Party per contributor, one FeatureOfInterest per photo
-location and one Datastream per measured quantity, all linked to an existing
-Thing and to a Network created on first use. Re-running is safe: existing
+location and one Datastream per contributor and quantity, all linked to a Thing and a
+Network created on first use. Each photo becomes an ObservationGroup with a
+Relation to the image. Datastreams get a License and, like the photo groups,
+a Campaign; both are
+placeholders (`PLACEHOLDER_LICENSE`/`PLACEHOLDER_CAMPAIGN` in the script)
+until the real ones are known. Re-running is safe: existing
 entities are reused and observations already stored (HTTP 409) are skipped.
 
-Needs an istSOS4 build with STAplus (Parties) and istsos4-client >= 0.4.
+Needs an istSOS4 build with STAplus (Parties) and istsos4-client >= 0.4.2.
 
 ## Setup
 
 ```bash
-cp .env.example .env    # credentials, Thing id, Network name, bbox
+cp .env.example .env    # credentials, Thing name, Network name, bbox
 docker build -t ghcr.io/istsos/istsos4/utils/eyeonwater2istsos:0.1 .
 ```
 

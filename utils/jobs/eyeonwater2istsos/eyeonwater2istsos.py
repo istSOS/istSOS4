@@ -9,9 +9,9 @@ from istsos4_client import (
     Client,
     FeatureOfInterest,
     Network,
-    Observation,
     ObservedProperty,
     Sensor,
+    Thing,
     staplus,
 )
 
@@ -179,6 +179,21 @@ EYEONWATER_DATASTREAMS_OBSERVED_PROPERTIES = {
 }
 
 
+PHOTO_RELATION_ROLE = "http://www.w3.org/ns/prov#wasDerivedFrom"
+
+PLACEHOLDER_LICENSE = staplus.License(
+    name="EyeOnWater_placeholder_license",
+    definition="https://creativecommons.org/licenses/by/4.0/",
+    description="PLACEHOLDER: real EyeOnWater data licence not yet confirmed",
+)
+PLACEHOLDER_CAMPAIGN = {
+    "name": "EyeOnWater_placeholder_campaign",
+    "description": "PLACEHOLDER: EyeOnWater citizen-science campaign",
+    "terms_of_use": "PLACEHOLDER: terms of use not yet defined",
+    "url": "https://www.eyeonwater.org",
+}
+
+
 def is_conflict(exc):
     return exc.response is not None and exc.response.status_code == 409
 
@@ -189,7 +204,9 @@ def get_or_create(client, entity, filter_expr, commit_message=None):
     Returns None when the create hits a 409 the filter cannot see.
     """
     entity_type = type(entity)
-    found = next(client.iter_list(entity_type, filter=filter_expr, top=1), None)
+    found = next(
+        client.iter_list(entity_type, filter=filter_expr, top=1), None
+    )
     if found:
         return found
 
@@ -248,9 +265,13 @@ def extract_lat_lon(obs):
     return float(lat), float(lon)
 
 
+def eyeonwater_user_id(obs):
+    return (obs.get("user") or {}).get("user_n_code") or "unknown"
+
+
 def party_payload(obs):
     user = obs.get("user") or {}
-    user_id = user.get("user_n_code") or "unknown"
+    user_id = eyeonwater_user_id(obs)
     username = user.get("nickname") or f"EyeOnWater user {user_id}"
 
     return staplus.Party(
@@ -295,23 +316,52 @@ def feature_of_interest_payload(obs):
     )
 
 
-def datastream_payload(key, thing_id, sensor_id, party_id, network_id):
+def datastream_payload(
+    key,
+    user_id,
+    thing_id,
+    sensor_id,
+    party_id,
+    network_id,
+    observed_property_id,
+    license_id=None,
+    campaign_id=None,
+):
     return staplus.Datastream(
-        name=f"EyeOnWaterDatastream_{key}",
+        name=f"EyeOnWaterDatastream_{user_id}_{key}",
         description="Datastream retrieved from EyeOnWater observation",
         observation_type="http://www.opengis.net/def/observationType/OGC-OM/2.0/OM_Measurement",
         unit_of_measurement=EYEONWATER_DATASTREAMS_UNITS[key],
         thing=thing_id,
         sensor=sensor_id,
-        observed_property=ObservedProperty(
-            **EYEONWATER_DATASTREAMS_OBSERVED_PROPERTIES[key]
-        ),
+        observed_property=observed_property_id,
         party=party_id,
         network=network_id,
+        license=license_id,
+        campaigns=[campaign_id] if campaign_id else None,
     )
 
 
-def observation_payload(obs, value, datastream_id, foi_id):
+def photo_id(obs):
+    url = (obs.get("image") or {}).get("image")
+    if url:
+        return Path(url).stem
+    lat, lon = extract_lat_lon(obs)
+    raw = f"{eyeonwater_user_id(obs)}_{obs.get('image', {}).get('date_photo')}_{lat}_{lon}"
+    return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+
+def observation_group_payload(obs, party_id, campaign_id=None):
+    return staplus.ObservationGroup(
+        name=f"EyeOnWater_photo_{photo_id(obs)}",
+        description="Observations derived from one EyeOnWater photo",
+        creation_time=(obs.get("image") or {}).get("date_photo"),
+        party=party_id,
+        campaigns=[campaign_id] if campaign_id else None,
+    )
+
+
+def observation_payload(obs, value, datastream_id, foi_id, group_id):
     t = obs.get("image", {}).get("date_photo", None)
 
     if t is None:
@@ -319,19 +369,36 @@ def observation_payload(obs, value, datastream_id, foi_id):
             f"Missing date_photo/timestamp for EyeOnWater observation {obs.get('id')}"
         )
 
-    return Observation(
+    return staplus.Observation(
         phenomenon_time=t,
         result_time=t,
         result=value,
         result_quality="100",
         datastream=datastream_id,
         feature_of_interest=foi_id,
+        observation_groups=[group_id],
     )
 
 
 def post_eyeonwater_to_istsos4(
-    eyeonwater_json, client, thing_id, network_name, commit_message=None
+    eyeonwater_json, client, thing_name, network_name, commit_message=None
 ):
+    thing = get_or_create(
+        client,
+        Thing(
+            name=thing_name,
+            description="EyeOnWater citizen-science observations",
+        ),
+        f"name eq '{q(thing_name)}'",
+        commit_message,
+    )
+    if not thing:
+        print(
+            f"Skipping import: Thing conflict could not be resolved for {thing_name}"
+        )
+        return []
+
+    thing_id = thing.iot_id
     network = get_or_create(
         client,
         Network(name=network_name),
@@ -345,6 +412,20 @@ def post_eyeonwater_to_istsos4(
         return []
 
     network_id = network.iot_id
+    license_ = get_or_create(
+        client,
+        PLACEHOLDER_LICENSE,
+        f"name eq '{q(PLACEHOLDER_LICENSE.name)}'",
+        commit_message,
+    )
+    license_id = license_.iot_id if license_ else None
+    campaign = get_or_create(
+        client,
+        staplus.Campaign(**PLACEHOLDER_CAMPAIGN, license=license_id),
+        f"name eq '{q(PLACEHOLDER_CAMPAIGN['name'])}'",
+        commit_message,
+    )
+    campaign_id = campaign.iot_id if campaign else None
     posted = []
 
     for obs in eyeonwater_json:
@@ -387,6 +468,20 @@ def post_eyeonwater_to_istsos4(
             )
             continue
 
+        group = observation_group_payload(obs, party.iot_id, campaign_id)
+        group = get_or_create(
+            client,
+            group,
+            f"name eq '{q(group.name)}'",
+            commit_message,
+        )
+        if not group:
+            print(
+                f"Skipping observation {obs.get('id')}: ObservationGroup conflict could not be resolved"
+            )
+            continue
+
+        photo_observation_ids = []
         for key, value in (obs.get("water") or {}).items():
             if key not in EYEONWATER_DATASTREAMS:
                 continue
@@ -397,12 +492,30 @@ def post_eyeonwater_to_istsos4(
             if key not in EYEONWATER_DATASTREAMS_OBSERVED_PROPERTIES:
                 continue
 
+            op_fields = EYEONWATER_DATASTREAMS_OBSERVED_PROPERTIES[key]
+            op = get_or_create(
+                client,
+                ObservedProperty(**op_fields),
+                f"definition eq '{q(op_fields['definition'])}'",
+                commit_message,
+            )
+            if not op:
+                print(
+                    f"Skipping {obs.get('id')} {key}: "
+                    "ObservedProperty conflict could not be resolved"
+                )
+                continue
+
             ds = datastream_payload(
                 key=key,
+                user_id=eyeonwater_user_id(obs),
                 thing_id=thing_id,
                 sensor_id=sensor.iot_id,
                 party_id=party.iot_id,
                 network_id=network_id,
+                observed_property_id=op.iot_id,
+                license_id=license_id,
+                campaign_id=campaign_id,
             )
 
             ds = get_or_create(
@@ -423,6 +536,7 @@ def post_eyeonwater_to_istsos4(
                 value=value,
                 datastream_id=ds.iot_id,
                 foi_id=foi.iot_id,
+                group_id=group.iot_id,
             )
             try:
                 client.post(observation, commit_message=commit_message)
@@ -434,6 +548,7 @@ def post_eyeonwater_to_istsos4(
                 )
                 continue
 
+            photo_observation_ids.append(observation.iot_id)
             posted.append(
                 {
                     "eyeonwater_id": obs.get("id"),
@@ -443,9 +558,25 @@ def post_eyeonwater_to_istsos4(
                     "datastream_id": ds.iot_id,
                     "network_id": network_id,
                     "observation_id": observation.iot_id,
+                    "observation_group_id": group.iot_id,
                     "key": key,
                     "value": value,
                 }
+            )
+
+        image_url = (obs.get("image") or {}).get("image")
+        if image_url and photo_observation_ids:
+            get_or_create(
+                client,
+                staplus.Relation(
+                    role=PHOTO_RELATION_ROLE,
+                    description="EyeOnWater photo the observations were derived from",
+                    external_resource=image_url,
+                    subject=photo_observation_ids[0],
+                    observation_groups=[group.iot_id],
+                ),
+                f"externalResource eq '{q(image_url)}'",
+                commit_message,
             )
 
     return posted
@@ -476,10 +607,9 @@ def parse_args():
     )
     parser.add_argument("json_path", help="Path to the EyeOnWater JSON file.")
     parser.add_argument(
-        "--thing-id",
-        type=int,
-        default=os.getenv("EYEONWATER_THING_ID"),
-        help="Thing @iot.id to associate with the imported datastreams.",
+        "--thing-name",
+        default=os.getenv("EYEONWATER_THING_NAME"),
+        help="Thing name to create or reuse for the imported datastreams.",
     )
     parser.add_argument(
         "--network-name",
@@ -510,9 +640,10 @@ def main():
     if not json_path.exists():
         raise FileNotFoundError(f"EyeOnWater JSON file not found: {json_path}")
 
-    if args.thing_id is None:
+    if not args.thing_name:
         raise RuntimeError(
-            "Missing Thing id. Pass --thing-id or set EYEONWATER_THING_ID in .env."
+            "Missing Thing name. Pass --thing-name or set "
+            "EYEONWATER_THING_NAME in .env."
         )
 
     if not args.network_name:
@@ -526,7 +657,7 @@ def main():
     posted = post_eyeonwater_to_istsos4(
         eyeonwater_json=data,
         client=client,
-        thing_id=args.thing_id,
+        thing_name=args.thing_name,
         network_name=args.network_name,
         commit_message=args.commit_message,
     )

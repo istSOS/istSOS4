@@ -72,10 +72,9 @@ def parse_args():
         description="Import EyeOnWater observations from API into istSOS4."
     )
     parser.add_argument(
-        "--thing-id",
-        type=int,
-        default=os.getenv("EYEONWATER_THING_ID"),
-        help="Thing @iot.id to associate with the imported datastreams.",
+        "--thing-name",
+        default=os.getenv("EYEONWATER_THING_NAME"),
+        help="Thing name to create or reuse for the imported datastreams.",
     )
     parser.add_argument(
         "--network-name",
@@ -108,9 +107,10 @@ def parse_args():
 def main():
     args = parse_args()
 
-    if args.thing_id is None:
+    if not args.thing_name:
         raise RuntimeError(
-            "Missing Thing id. Pass --thing-id or set EYEONWATER_THING_ID in .env."
+            "Missing Thing name. Pass --thing-name or set "
+            "EYEONWATER_THING_NAME in .env."
         )
 
     if not args.network_name:
@@ -128,7 +128,7 @@ def main():
     posted = post_eyeonwater_to_istsos4(
         eyeonwater_json=data,
         client=client,
-        thing_id=args.thing_id,
+        thing_name=args.thing_name,
         network_name=args.network_name,
         commit_message=args.commit_message,
     )

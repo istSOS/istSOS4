@@ -22,9 +22,9 @@ else
 fi
 
 if [ -z "$FILE" ]; then
-  echo "Usage: EYEONWATER_JSON_PATH=/absolute/path/to/file.json $0 [--thing-id ID] [--network-name NAME]" >&2
-  echo "   or: FILE=/absolute/path/to/file.json $0 [--thing-id ID] [--network-name NAME]" >&2
-  echo "   or: $0 /absolute/path/to/file.json [--thing-id ID] [--network-name NAME]" >&2
+  echo "Usage: EYEONWATER_JSON_PATH=/absolute/path/to/file.json $0 [--thing-name NAME] [--network-name NAME]" >&2
+  echo "   or: FILE=/absolute/path/to/file.json $0 [--thing-name NAME] [--network-name NAME]" >&2
+  echo "   or: $0 /absolute/path/to/file.json [--thing-name NAME] [--network-name NAME]" >&2
   exit 1
 fi
 
