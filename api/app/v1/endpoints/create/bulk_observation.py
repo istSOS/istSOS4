@@ -40,7 +40,12 @@ from .functions import create_entity, set_commit, update_datastream_last_foi_id
 
 v1 = APIRouter()
 
-RESULT_COLUMNS = ["resultNumber", "resultBoolean", "resultString", "resultJSON"]
+RESULT_COLUMNS = [
+    "resultNumber",
+    "resultBoolean",
+    "resultString",
+    "resultJSON",
+]
 
 
 user = Header(default=None, include_in_schema=False)
@@ -183,6 +188,11 @@ async def insertBulkObservation(
             if "resultTime" in row_components
             else -1
         )
+        json_idxs = [
+            i
+            for i, c in enumerate(row_components)
+            if c in ("resultQuality", "parameters")
+        ]
         datastream_observation_type = await get_observation_type(
             conn, datastream_id
         )
@@ -198,6 +208,10 @@ async def insertBulkObservation(
             result = dict(zip(columns, values))
             if result["resultJSON"] is not None:
                 result["resultJSON"] = json.dumps(result["resultJSON"])
+
+            for idx in json_idxs:
+                if obs[idx] is not None and not isinstance(obs[idx], str):
+                    obs[idx] = json.dumps(obs[idx])
 
             if result_time_idx > -1:
                 obs[result_time_idx] = safe_parse_datetime(
