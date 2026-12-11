@@ -566,29 +566,6 @@ async def insert_observation_entity(
 
                 observation_group_ids.append(observation_group_id)
 
-        observation_group_ids = []
-        if STAPLUS:
-            observation_groups = payload.pop("ObservationGroups", [])
-            if isinstance(observation_groups, dict):
-                observation_groups = [observation_groups]
-
-            for observation_group in observation_groups:
-                observation_group_id = observation_group.get("@iot.id")
-                if observation_group_id is None:
-                    observation_group_id, _ = (
-                        await insert_observation_group_entity(
-                            connection,
-                            observation_group,
-                            commit_id=commit_id,
-                        )
-                    )
-                else:
-                    check_iot_id_in_payload(
-                        observation_group, "ObservationGroup"
-                    )
-
-                observation_group_ids.append(observation_group_id)
-
         await handle_associations(
             payload,
             "Datastream",
