@@ -9,13 +9,8 @@ from itertools import islice
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
-from istsos4_client import (
-    MAX_ROWS_PER_BULK,
-    Client,
-    Datastream,
-    Observation,
-    TimeInterval,
-)
+from istsos4_client import Client, Datastream, Observation, TimeInterval
+from istsos4_client.client import MAX_ROWS_PER_BULK
 
 HERE = Path(__file__).resolve().parent
 
