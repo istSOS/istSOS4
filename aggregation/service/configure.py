@@ -24,8 +24,8 @@ together with its results, reset Datastreams or the watermark.
     python -m service.configure reset --datastreams Ta_CAR,WT_BOL_PTC
 
 reset takes Datastream ids (--datastream-id), names (--datastreams, separated
-by spaces or commas) or both; it changes nothing if one of them has no
-configuration.
+by spaces or commas) or both. An ambiguous name must be selected by ID. If any
+selector is invalid, the command makes no changes.
 
 Environment: AGGREGATION_DB_DSN, e.g.
     host=localhost port=45432 dbname=istsos user=postgres password=***
@@ -95,8 +95,8 @@ def selected_datastreams(store: Store, args) -> tuple[list[int], list[str]]:
     """Datastream ids selected by the arguments, and the problems found.
 
     With --all: every enabled configuration. Otherwise the ids and the names
-    given, in that order; an unknown name or a Datastream without
-    configuration is reported as a problem and left out.
+    given, in that order. Unknown or ambiguous names and Datastreams
+    without a configuration are reported and left out.
     """
     if getattr(args, "all", False):
         return [
@@ -104,16 +104,21 @@ def selected_datastreams(store: Store, args) -> tuple[list[int], list[str]]:
         ], []
     problems = []
     names = split_names(args.datastreams)
-    found = store.datastream_ids(names) if names else {}
-    ids = []
-    for datastream_id in list(args.datastream_id) + [
-        found[name] for name in names if name in found
-    ]:
-        if datastream_id not in ids:
-            ids.append(datastream_id)
-    problems += [
-        f"{name}: Datastream not found" for name in names if name not in found
-    ]
+    matches = store.datastream_ids(names) if names else {}
+    found = {}
+    for name in names:
+        matching_ids = matches.get(name, [])
+        if not matching_ids:
+            problems.append(f"{name}: Datastream not found")
+        elif len(matching_ids) > 1:
+            ids_text = ", ".join(map(str, matching_ids))
+            problems.append(
+                f"{name}: multiple Datastreams match (IDs: {ids_text}). "
+                "Use --datastream-id"
+            )
+        else:
+            found[name] = matching_ids[0]
+    ids = list(dict.fromkeys([*args.datastream_id, *found.values()]))
     configured = {
         config.datastream_id for config in store.all_configurations()
     }

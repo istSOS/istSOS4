@@ -213,7 +213,7 @@ def test_selection_by_ids_names_and_all():
     store = RecomputeStore(
         [config(20), config(21), config(22, enabled=False)],
         now=at(12),
-        names={"Ta_CAR": 21, "Praw_MAG": 99},
+        names={"Ta_CAR": [21], "Praw_MAG": [99]},
     )
     args = Namespace(
         datastream_id=[20, 21],
@@ -231,3 +231,22 @@ def test_selection_by_ids_names_and_all():
     )
     assert ids == [20, 21] and problems == []  # enabled only
     assert split_names([" a, b", "b", "c,"]) == ["a", "b", "c"]
+
+
+def test_selection_skips_ambiguous_datastream_names():
+    store = RecomputeStore(
+        [config(20), config(21), config(22)],
+        now=at(12),
+        names={"temperature": [21, 22]},
+    )
+    args = Namespace(
+        datastream_id=[20], datastreams=["temperature"], all=False
+    )
+
+    ids, problems = selected_datastreams(store, args)
+
+    assert ids == [20]
+    assert problems == [
+        "temperature: multiple Datastreams match (IDs: 21, 22). "
+        "Use --datastream-id"
+    ]
