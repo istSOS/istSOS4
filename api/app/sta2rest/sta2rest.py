@@ -758,10 +758,16 @@ class STA2REST:
             entity = entity.replace(match.group(0), "")
 
         # Check if the entity is in the ENTITY_MAPPING
+        name = entity
         if entity in STA2REST.ENTITY_MAPPING:
             entity = STA2REST.ENTITY_MAPPING[entity]
         else:
             return None
+
+        # Commit only exists when versioning or authorization is enabled;
+        # otherwise it is unknown, also as a navigation segment
+        if entity == "Commit" and not (VERSIONING or AUTHORIZATION):
+            raise InvalidCollectionException(name)
 
         return (entity, id)
 
