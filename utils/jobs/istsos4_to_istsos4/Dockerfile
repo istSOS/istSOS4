@@ -10,4 +10,4 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY istsos4_to_istsos4.py ./
 
-CMD ["python", "istsos4_to_istsos4.py"]
+ENTRYPOINT ["python", "istsos4_to_istsos4.py"]
