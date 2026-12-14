@@ -1,6 +1,6 @@
 services:
   database:
-    image: ghcr.io/istsos/istsos4/database:0.1_staplus
+    image: ghcr.io/istsos/istsos4/database-staplus:0.1
     restart: always
     container_name: istsos4-database
     mem_limit: ${POSTGRES_MEM_LIMIT:-0}
@@ -34,7 +34,7 @@ services:
       - istsos4-network
 
   api:
-    image: ghcr.io/istsos/istsos4/api:0.2_staplus
+    image: ghcr.io/istsos/istsos4/api-staplus:0.1
     restart: always
     container_name: istsos4-api
     depends_on:
