@@ -7,7 +7,7 @@ like the sheet, with the columns time, result, resultQuality.
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -16,6 +16,10 @@ from istsos4_client.client import MAX_ROWS_PER_BULK
 
 COLUMNS = ("time", "result", "resultQuality")
 FILENAME = re.compile(r"(?P<thing>.+)_(?P<end>\d{14}[+-]\d{4})")
+
+
+def utc_iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def parse_filename(xlsx_path):
@@ -152,7 +156,7 @@ def import_observations(
 
     run_time = datetime.now().astimezone().isoformat(timespec="seconds")
     sent = 0
-    for index, (datastream, rows) in enumerate(chunks, start=1):
+    for datastream, rows in chunks:
         observations = [
             Observation(
                 phenomenon_time=time,
@@ -164,14 +168,11 @@ def import_observations(
         ]
         message = (
             f"execution time {run_time}, {commit_message} for {Path(xlsx_path).name}, "
-            f"sheet {datastream.name} ({index}/{len(chunks)})"
+            f"sheet {datastream.name} from {utc_iso(rows[0][0])} to {utc_iso(rows[-1][0])}"
         )
         count = client.bulk_observations(
             observations, commit_message=message, force=force
         )
-        print(
-            f"{message}, {count} observations imported from "
-            f"{rows[0][0].isoformat()} to {rows[-1][0].isoformat()}."
-        )
+        print(f"{message}, {count} observations imported.")
         sent += count
     return sent

@@ -430,6 +430,14 @@ class NodeVisitor(Visitor):
             )
 
             sub_query = select(*query_fields).order_by(*ordering)
+            ids_query = (
+                select(
+                    getattr(sub_entity, "id"),
+                    *([fk_parent] if fk_parent is not None else []),
+                ).order_by(*ordering)
+                if json_expands
+                else None
+            )
 
             # Process filter clause if exists
             if (
@@ -441,9 +449,13 @@ class NodeVisitor(Visitor):
                     expand_identifier.identifier,
                 )
                 sub_query = sub_query.filter(filter)
+                if ids_query is not None:
+                    ids_query = ids_query.filter(filter)
                 if join_relationships:
                     for relationship in join_relationships:
                         sub_query = sub_query.join(relationship)
+                        if ids_query is not None:
+                            ids_query = ids_query.join(relationship)
 
             sub_query = sub_query.subquery()
             columns_to_select = []
@@ -486,6 +498,11 @@ class NodeVisitor(Visitor):
                     is_count,
                     parent_link_column,
                     relationship_attribute,
+                    (
+                        str(get_query_compiled(ids_query))
+                        if ids_query is not None
+                        else ""
+                    ),
                 ]
             )
         return expand_queries
@@ -616,6 +633,7 @@ class NodeVisitor(Visitor):
         joins = []
         filters = []
         labels = {}
+        has_expand_functions = False
         # Check if we have an expand node before the other parts of the query
         if node.expand:
             # Extract identifiers that act as filters
@@ -779,6 +797,7 @@ class NodeVisitor(Visitor):
                     if relationship.direction.name != "MANYTOONE":
                         labels[label_name] = expand_query[8]
 
+                    has_expand_functions = True
                     select_args.append(
                         get_expand_function(
                             relationship,
@@ -913,7 +932,19 @@ class NodeVisitor(Visitor):
             if top_value > 1:
                 top_value -= 1
 
-        main_query = main_query.limit(top_value).offset(skip_value)
+        if has_expand_functions and "TravelTime" not in self.main_entity:
+            id_attr = getattr(main_entity, "id")
+            page_ids = (
+                main_query.with_only_columns(id_attr)
+                .limit(top_value)
+                .offset(skip_value)
+                .subquery()
+            )
+            main_query = main_query.where(
+                id_attr.in_(select(page_ids.c.id))
+            ).limit(top_value)
+        else:
+            main_query = main_query.limit(top_value).offset(skip_value)
 
         if result_format == "DataArray":
             top_value += 1
@@ -1215,6 +1246,7 @@ def expand_function(
         filter_node,
         orderby_node,
         expand_node,
+        sub_query[11],
     ).label(label_name)
 
 
@@ -1250,4 +1282,5 @@ def expand_many2many_function(
         filter_node,
         orderby_node,
         expand_node,
+        sub_query[11],
     ).label(label_name)

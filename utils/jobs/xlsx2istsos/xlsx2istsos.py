@@ -2,9 +2,11 @@ import argparse
 import json
 import os
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
+import requests
 from istsos4_client import (
     Client,
     Datastream,
@@ -228,12 +230,14 @@ def get_or_create(client, entity, commit_message):
         print(f"{kind} {entity.name} already exists!")
         return found.iot_id
 
-    client.post(entity, commit_message=commit_message)
+    client.post(
+        entity, commit_message=f"{commit_message}, {kind} {entity.name}"
+    )
     print(f"{kind} {entity.name} successfully created!")
     return entity.iot_id
 
 
-def create_entities(procedure, client, commit_message):
+def create_entities(procedure, client, commit_message, networks=True):
     procedure = {key: clean_value(value) for key, value in procedure.items()}
     if not any(value is not None for value in procedure.values()):
         return
@@ -321,10 +325,16 @@ def create_entities(procedure, client, commit_message):
         op_id = get_or_create(client, observed_property, commit_message)
         observed_property_ids.append(op_id)
 
-    for network_name in split_values(require_field(procedure, "network_name")):
-        network = Network(name=network_name)
-        network_id = get_or_create(client, network, commit_message)
+    network_ids = (
+        [
+            get_or_create(client, Network(name=name), commit_message)
+            for name in split_values(require_field(procedure, "network_name"))
+        ]
+        if networks
+        else [None]
+    )
 
+    for network_id in network_ids:
         for index, observed_property_id in enumerate(observed_property_ids):
             uom = get_list_value(uoms, index)
 
@@ -383,6 +393,38 @@ def create_entities(procedure, client, commit_message):
             get_or_create(client, datastream, commit_message)
 
 
+def has_login(url):
+    """/Login exists only with AUTHORIZATION=1. Probed with an empty POST: 422
+    (missing credentials) when it exists, 404/405 when it does not. A GET is
+    no use: with ANONYMOUS_VIEWER=1 it gets 404 even when /Login exists."""
+    response = requests.post(f"{url.rstrip('/')}/Login", timeout=30)
+    return response.status_code not in (404, 405)
+
+
+def has_networks(client):
+    """/Networks exists only with NETWORK=1. Asked with the client's login,
+    because with authorization an anonymous request gets 401 either way."""
+    try:
+        next(client.iter_list(Network, top=1), None)
+    except requests.HTTPError as exc:
+        if exc.response is not None and exc.response.status_code == 404:
+            return False
+        raise
+    return True
+
+
+def make_client():
+    """Client for ISTSOS4_URL. Credentials are optional, and ignored when the
+    instance has no authorization."""
+    url = os.environ["ISTSOS4_URL"]
+    user = os.getenv("ISTSOS4_USERNAME", "").strip() or None
+    if user and not has_login(url):
+        print(f"{url} has no authorization: ignoring its credentials.")
+        user = None
+    password = os.getenv("ISTSOS4_PASSWORD", "").strip() or None
+    return Client(url, user, password if user else None)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Import sensors and datastreams from an Excel template into istSOS4, or with --observations their observations."
@@ -423,11 +465,7 @@ def main():
     if not xlsx_path.exists():
         raise FileNotFoundError(f"Excel file not found: {xlsx_path}")
 
-    client = Client(
-        os.environ["ISTSOS4_URL"],
-        os.environ["ISTSOS4_USERNAME"],
-        os.environ["ISTSOS4_PASSWORD"],
-    )
+    client = make_client()
     if args.observations:
         sent = import_observations(
             client, xlsx_path, args.commit_message, args.force, args.qc
@@ -436,9 +474,12 @@ def main():
         return
 
     things = read_configuration(xlsx_path, args.sheet_name)
+    networks = has_networks(client)
+    run_time = datetime.now().astimezone().isoformat(timespec="seconds")
+    commit_message = f"execution time {run_time}, {args.commit_message} for {xlsx_path.name}"
 
     for procedure in things:
-        create_entities(procedure, client, args.commit_message)
+        create_entities(procedure, client, commit_message, networks)
 
     print(f"Imported {len(things)} rows into {client.base_url}.")
 
