@@ -56,7 +56,8 @@ the Datastream from the start.
   must differ from `datastream_id`. A Datastream used as reference cannot be deleted
   (`ON DELETE RESTRICT`).
 - **`ignore_quality`** (default `false`): with `true` every numeric observation is
-  accepted, whatever its `resultQuality`.
+  accepted, whatever its `resultQuality`, except the no-data mask 0 written by QC,
+  which is always treated as missing.
 - **`min_input_quality`** (required, 0-3): lowest quality level of an accepted
   observation.
 - **`force_quality`**: when set, replaces the computed quality mask of every
@@ -111,7 +112,8 @@ keep every interval. The API answers 400 for a skipped interval.
 - **`evaluated_until`**: instant up to which the bucket was evaluated; lower than
   `bucket_end` while the bucket is still being filled (`open` in the API).
 - **`count_total`**: observations in the bucket.
-- **`count_numeric`**: of these, numeric and not in `missing_values`.
+- **`count_numeric`**: of these, numeric, not in `missing_values` and without the
+  no-data `resultQuality` 0.
 - **`count_accepted`**: of these, with sufficient quality.
 - **`count_value`**, **`sum_value`**, **`min_value`**, **`max_value`**,
   **`avg_value`**: statistics of the accepted values. Three states only:

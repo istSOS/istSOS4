@@ -69,6 +69,40 @@ def test_empty_missing_values_keeps_the_sentinel():
     assert status is Status.ACCEPTED and value == -999.9
 
 
+@pytest.mark.parametrize("quality", [0, "0"])
+@pytest.mark.parametrize("ignore_quality", [False, True])
+def test_no_data_quality_is_missing(quality, ignore_quality):
+    # A gap filled by qc_historical FILL_MISSING: 999.9 with resultQuality "0"
+    settings = sampled(min_input_quality=0, ignore_quality=ignore_quality)
+    status = classify(Observation(at(10), 999.9, quality), settings)[0]
+    assert status is Status.MISSING
+
+
+def test_istsos2_code_is_not_taken_for_no_data():
+    # 100 also has a 00 data pair, but it is not the QC no-data mask
+    settings = sampled(ignore_quality=True)
+    assert (
+        classify(Observation(at(10), 1, 100), settings)[0] is Status.ACCEPTED
+    )
+
+
+def test_filled_gap_is_not_aggregated():
+    observations = [
+        Observation(at(10) + TEN_MINUTES * k, 1.0) for k in range(1, 6)
+    ] + [Observation(at(11), 999.9, "0")]
+    result = calculate_bucket(
+        HOUR, observations, sampled(min_input_quality=0), until=at(12)
+    )
+    assert (result.count_value, result.sum_value, result.max_value) == (
+        5,
+        5.0,
+        1.0,
+    )
+    assert result.count_numeric == 5 and result.coverage == pytest.approx(
+        5 / 6
+    )
+
+
 def test_rejected_and_accepted():
     assert (
         classify(Observation(at(10), 1, BAD), sampled())[0] is Status.REJECTED

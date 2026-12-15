@@ -38,7 +38,8 @@ MODES = ("sampled", "event")
 class Status(Enum):
     """Outcome of the classification of one observation."""
 
-    MISSING = "missing"  # not numeric, NULL, or one of missing_values
+    # not numeric, NULL, one of missing_values, or no data (resultQuality 0)
+    MISSING = "missing"
     REJECTED = (
         "rejected"  # numeric, but quality not good enough or not readable
     )
@@ -175,7 +176,11 @@ def classify(observation: Observation, settings: CalculationSettings):
     """Status, numeric value and decoded quality of one observation."""
     decoded = q.decode(observation.result_quality, settings.constraint_count)
     value = numeric_value(observation.result)
-    if value is None or value in settings.missing_values:
+    if (
+        value is None
+        or value in settings.missing_values
+        or q.is_no_data(observation.result_quality)
+    ):
         return Status.MISSING, None, decoded
     if q.is_accepted(
         decoded, settings.min_input_quality, settings.ignore_quality
