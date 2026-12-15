@@ -91,6 +91,11 @@ class Lexer:
             text (str): The input text to be tokenized.
         """
 
+        text = re.sub(
+            r"(T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\+(?=\d{2}:\d{2})",
+            r"\1%2B",
+            text,
+        )
         self.text = urllib.parse.unquote_plus(text)
 
         self.tokens = self.tokenize()
