@@ -176,11 +176,11 @@ def parse_datetime(value, name):
         raise BadRequest(message)
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:
+        if parsed.tzinfo is None:
+            raise BadRequest(message)
+        return parsed.astimezone(UTC)
+    except (ValueError, OverflowError):
         raise BadRequest(message) from None
-    if parsed.tzinfo is None:
-        raise BadRequest(message)
-    return parsed.astimezone(UTC)
 
 
 def parse_sampling_frequency(value):
