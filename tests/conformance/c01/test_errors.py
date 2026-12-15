@@ -73,6 +73,32 @@ class TestErrorHandling:
             resp.status_code == 404
         ), f"Unknown collection must return 404, got {resp.status_code}"
 
+    def test_disabled_commit_returns_404(self, client):
+        """req/resource-path — Commit only exists when versioning or
+        authorization is enabled. When disabled, addressing it is an unknown
+        collection or property: 404, not 5xx.
+
+        Does not use the `seed` fixture, so it skips cleanly on servers where
+        Commit is enabled.
+        """
+        collection, entity, parent = "Commits", "Commit", "Things"
+        if client.get(collection).status_code == 200:
+            pytest.skip(f"{entity} is enabled on this server")
+
+        paths = [collection, f"{collection}(1)"]
+        parents = client.get(parent, params={"$top": 1}).json()["value"]
+        if parents:
+            if f"{entity}@iot.navigationLink" in parents[0]:
+                pytest.skip(f"{entity} is enabled on this server")
+            parent_id = format_id(parents[0]["@iot.id"])
+            paths.append(f"{parent}({parent_id})/{entity}")
+
+        for path in paths:
+            resp = client.get(path)
+            assert (
+                resp.status_code == 404
+            ), f"Disabled {path} must return 404, got {resp.status_code}"
+
     def test_property_of_nonexistent_entity_returns_404(self, client):
         """req/resource-path — /Things(999999999)/name → 404 (entity not found)."""
         resp = client.get("Things(999999999)/name")
