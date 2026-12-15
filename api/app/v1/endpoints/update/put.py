@@ -36,7 +36,8 @@ import json
 
 from app.utils.utils import validate_required_keys
 from app.v1.endpoints.exceptions import BadRequest
-from fastapi import Request
+from fastapi import Request, status
+from fastapi.responses import Response
 
 
 # Keys the client may echo from a GET but cannot change: the entity id, its
@@ -80,6 +81,27 @@ def build_put_payload(payload: dict, required_keys, optional_keys) -> dict:
     for key in optional_keys:
         payload.setdefault(key, None)
     return payload
+
+
+async def replace_entity(
+    request: Request, required_keys, optional_keys, update
+) -> Response:
+    """Run a PUT through the entity's PATCH handler.
+
+    ``update(payload)`` calls the PATCH handler. If the body misses a mandatory
+    property, the entity may not exist at all: a PATCH with an empty body only
+    checks that the id exists (404) and changes nothing, so a missing entity
+    still answers 404 instead of 400.
+    """
+    body = await parse_body(request)
+    try:
+        payload = build_put_payload(body, required_keys, optional_keys)
+    except ValueError:
+        response = await update({})
+        if response.status_code == status.HTTP_404_NOT_FOUND:
+            return response
+        raise
+    return await update(payload)
 
 
 def request_body_openapi_example(example: dict) -> dict:

@@ -23,8 +23,8 @@ from fastapi.responses import Response
 
 from .functions import check_id_exists, set_commit, update_location_entity
 from .put import (
-    build_put_payload,
     parse_body,
+    replace_entity,
     request_body_openapi_example,
 )
 
@@ -137,13 +137,15 @@ async def replace_location(
     current_user=user,
     pool=Depends(get_pool_w) if POSTGRES_PORT_WRITE else Depends(get_pool),
 ):
-    payload = build_put_payload(
-        await parse_body(request), REQUIRED_PUT_KEYS, OPTIONAL_PUT_KEYS
-    )
-    return await update_location(
-        location_id,
-        payload,
-        commit_message=commit_message,
-        current_user=current_user,
-        pool=pool,
+    return await replace_entity(
+        request,
+        REQUIRED_PUT_KEYS,
+        OPTIONAL_PUT_KEYS,
+        lambda payload: update_location(
+            location_id,
+            payload,
+            commit_message=commit_message,
+            current_user=current_user,
+            pool=pool,
+        ),
     )
