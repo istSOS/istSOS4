@@ -1,5 +1,6 @@
 import os
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from service.buckets import Bucket
@@ -139,3 +140,66 @@ def test_reset_by_name_and_refusal(store, datastream_id, capsys):
     assert run(parse("reset", "--datastreams", name), store) == 0
     assert store.result_counts(datastream_id)["PT1H"] == 0
     assert not store.configuration(datastream_id).initialized
+
+
+@needs_db
+def test_reset_refuses_ambiguous_datastream_name(store, datastream_id, capsys):
+    name = "reset-test-" + uuid4().hex
+    rows = store.query_rows(
+        """
+        INSERT INTO sensorthings."Datastream"
+            (name, description, "unitOfMeasurement", "observationType",
+             thing_id, sensor_id, observedproperty_id)
+        SELECT requested.name, source.description, source."unitOfMeasurement",
+               source."observationType", source.thing_id, source.sensor_id,
+               source.observedproperty_id
+        FROM sensorthings."Datastream" AS source
+        CROSS JOIN (VALUES (%s), (%s), (%s)) AS requested(name)
+        WHERE source.id = %s
+        ON CONFLICT DO NOTHING
+        RETURNING id, name
+        """,
+        (name, name, f"{name}-unique", datastream_id),
+    )
+    duplicate_ids = sorted(row["id"] for row in rows if row["name"] == name)
+    if len(duplicate_ids) < 2:
+        pytest.skip("Datastream names are unique in this database")
+    unique_id = next(row["id"] for row in rows if row["name"] != name)
+    all_ids = [*duplicate_ids, unique_id]
+    store.query_rows(
+        """
+        INSERT INTO aggregation.datastream_configuration
+            (datastream_id, min_input_quality)
+        SELECT unnest(%s::bigint[]), 0
+        RETURNING id
+        """,
+        (all_ids,),
+    )
+    store.mark_initialized(all_ids)
+    bucket = Bucket(
+        datetime(2026, 11, 25, 10, tzinfo=CET),
+        datetime(2026, 11, 25, 11, tzinfo=CET),
+    )
+    for ds in all_ids:
+        store.upsert_results(ds, "PT1H", [result(bucket)])
+
+    status = run(
+        parse(
+            "reset", "--datastreams", name, "--datastream-id", str(unique_id)
+        ),
+        store,
+    )
+    assert [store.result_counts(ds)["PT1H"] for ds in all_ids] == [1, 1, 1]
+    assert all(store.configuration(ds).initialized for ds in all_ids)
+    assert status == 1
+    error = capsys.readouterr().err
+    assert f"{name}: multiple Datastreams match" in error
+    assert ", ".join(map(str, duplicate_ids)) in error
+    assert "--datastream-id" in error
+
+    assert (
+        run(parse("reset", "--datastream-id", str(duplicate_ids[0])), store)
+        == 0
+    )
+    assert [store.result_counts(ds)["PT1H"] for ds in all_ids] == [0, 1, 1]
+    assert not store.configuration(duplicate_ids[0]).initialized

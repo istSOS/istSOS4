@@ -96,7 +96,7 @@ def test_datastream_ids_by_name(store, datastream_id):
         (datastream_id,),
     )[0]["name"]
     assert store.datastream_ids([name, "NO_SUCH_NAME"]) == {
-        name: datastream_id
+        name: [datastream_id]
     }
 
 
