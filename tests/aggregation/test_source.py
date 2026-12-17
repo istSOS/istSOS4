@@ -22,12 +22,12 @@ class FakeClient:
         return self.datastream
 
     def iter_list(self, entity, **query):
-        """Yields the observations not before the latest "phenomenonTime ge" bound, in order."""
+        """Apply the start bound and the time/ID pagination cursor."""
         assert entity is ApiObservation
         self.calls.append(query)
         items = sorted(
             self.observations,
-            key=lambda item: instant_of(item.phenomenon_time),
+            key=lambda item: (instant_of(item.phenomenon_time), item.iot_id),
         )
         bounds = re.findall(
             r"phenomenonTime ge (\S+)", query.get("filter") or ""
@@ -41,6 +41,18 @@ class FakeClient:
                 item
                 for item in items
                 if instant_of(item.phenomenon_time) >= lowest
+            ]
+        cursor = re.search(
+            r"phenomenonTime gt (\S+) or \(phenomenonTime ge \S+ and @iot.id gt (\d+)\)",
+            query.get("filter") or "",
+        )
+        if cursor:
+            time = datetime.fromisoformat(cursor[1])
+            key = (time, int(cursor[2]))
+            items = [
+                item
+                for item in items
+                if (instant_of(item.phenomenon_time), item.iot_id) > key
             ]
         if query.get("orderby") == "phenomenonTime desc":
             items = list(reversed(items))
@@ -85,7 +97,7 @@ def test_observations_query_and_conversion():
         "filter": "Datastream/@iot.id eq 10 and phenomenonTime ge 2026-11-25T09:00:00Z "
         "and phenomenonTime le 2026-11-25T10:00:00Z",
         "select": "@iot.id,phenomenonTime,result,resultQuality",
-        "orderby": "phenomenonTime asc",
+        "orderby": "phenomenonTime asc,id asc",
         "top": 500,
     }
     observation = result[0]
@@ -95,15 +107,14 @@ def test_observations_query_and_conversion():
     assert (observation.result, observation.result_quality) == (2.5, "15")
 
 
-def test_duplicates_from_shifted_pages_are_removed():
+def test_single_observation_pages_advance_between_distinct_times():
     client = FakeClient(
         [
             api_observation(1, "2026-11-25T10:10:00+01:00"),
             api_observation(2, "2026-11-25T10:20:00+01:00"),
-            api_observation(2, "2026-11-25T10:20:00+01:00"),
         ]
     )
-    result = Source(client).observations(
+    result = Source(client, page_size=1).observations(
         10,
         datetime(2026, 11, 25, 10, tzinfo=CET),
         datetime(2026, 11, 25, 11, tzinfo=CET),
@@ -234,7 +245,8 @@ def test_pages_follow_phenomenon_time_not_next_link():
         o.phenomenon_time for o in result
     )
     assert (
-        "phenomenonTime ge 2026-11-25T09:02:00Z" in client.calls[1]["filter"]
+        "phenomenonTime ge 2026-11-25T09:02:00Z and @iot.id gt 2"
+        in client.calls[1]["filter"]
     )
     assert all(call["top"] == 3 for call in client.calls)
 
@@ -250,16 +262,19 @@ def test_a_page_never_reads_past_page_size():
     assert len(page) == 4
 
 
-def test_too_many_observations_at_one_time_is_an_error():
+def test_observations_at_one_time_can_span_multiple_pages():
     client = FakeClient(
-        [api_observation(k, "2026-11-25T10:05:00+01:00") for k in range(5)]
+        [
+            api_observation(k, "2026-11-25T10:05:00+01:00", result=k)
+            for k in reversed(range(5))
+        ]
     )
-    with pytest.raises(SourceError):
-        Source(client, page_size=3).observations(
-            10,
-            datetime(2026, 11, 25, 10, tzinfo=CET),
-            datetime(2026, 11, 25, 11, tzinfo=CET),
-        )
+    result = Source(client, page_size=2).observations(
+        10,
+        datetime(2026, 11, 25, 10, tzinfo=CET),
+        datetime(2026, 11, 25, 11, tzinfo=CET),
+    )
+    assert [observation.result for observation in result] == list(range(5))
 
 
 class CappedClient(FakeClient):

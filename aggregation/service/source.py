@@ -17,11 +17,9 @@
 Reads observations and Datastream metadata through the istSOS4 API
 (istsos4-client). Read-only. No $as_of and no from/to.
 
-Pages are read by phenomenonTime (each page starts from the last time of the
-previous one) instead of following @iot.nextLink: the API builds nextLink with
+Pages advance by phenomenonTime and @iot.id. The API builds @iot.nextLink with
 its public HOSTNAME, which may not be reachable from the service (e.g. inside
-Docker). Observations are deduplicated by @iot.id. Filtering on
-systemTimeValidity needs versioning enabled on istSOS4.
+Docker). Filtering on systemTimeValidity needs versioning enabled on istSOS4.
 """
 
 import json
@@ -117,7 +115,7 @@ class Source:
             ApiObservation,
             filter=query,
             select=OBSERVATION_FIELDS,
-            orderby="phenomenonTime asc",
+            orderby="phenomenonTime asc,id asc",
             top=self.page_size,
         ):
             items.append(item)
@@ -128,41 +126,29 @@ class Source:
     def read_observations(self, query: str) -> list[Observation]:
         """Observations matching a $filter, in time order, without duplicates.
 
-        Each page starts from the last phenomenonTime of the previous one
-        ("ge", so observations sharing that time are read again and skipped).
-        Reading ends with a page that brings nothing new, not with a short
-        page, so a server limit on $top lower than page_size loses no data.
+        Each page starts strictly after the last (time, ID) pair. Continue
+        until an empty page so that a short page still advances the cursor.
         """
-        seen = set()
         result = []
-        cursor = None
+        page_query = query
         while True:
-            page_query = (
-                query
-                if cursor is None
-                else f"{query} and phenomenonTime ge {api_time(cursor)}"
-            )
             page = self.read_page(page_query)
-            added = 0
-            for item in page:
-                if item.iot_id in seen:
-                    continue
-                seen.add(item.iot_id)
-                result.append(
-                    Observation(
-                        instant_of(item.phenomenon_time),
-                        item.result,
-                        item.result_quality,
-                    )
-                )
-                added += 1
-            if added == 0:
-                if len(page) == self.page_size:
-                    raise SourceError(
-                        f"More than {self.page_size} observations share one phenomenonTime; raise the page size"
-                    )
+            if not page:
                 return result
-            cursor = instant_of(page[-1].phenomenon_time)
+            result.extend(
+                Observation(
+                    instant_of(item.phenomenon_time),
+                    item.result,
+                    item.result_quality,
+                )
+                for item in page
+            )
+            last = page[-1]
+            time = api_time(instant_of(last.phenomenon_time))
+            page_query = (
+                f"({query}) and (phenomenonTime gt {time} or "
+                f"(phenomenonTime ge {time} and @iot.id gt {last.iot_id}))"
+            )
 
     def observations(
         self, datastream_id: int, first: datetime, last: datetime

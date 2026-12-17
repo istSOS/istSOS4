@@ -157,9 +157,8 @@ default) and the fixed `utc_offset_minutes` (`buckets.py`). The domain starts at
 - Observations in a period: filter on `Datastream/@iot.id` and `phenomenonTime`.
 - Changed observations: filter on `lower(systemTimeValidity)` in
   `(previous watermark, watermark]`.
-- Pages are read by `phenomenonTime`: each page starts from the last time of the
-  previous one, and reading ends with a page that brings nothing new.
-  Observations are deduplicated by `@iot.id`.
+- Pages advance by `phenomenonTime` and `@iot.id`, so readings with the same
+  timestamp can span multiple pages. Reading ends when a page is empty.
   `@iot.nextLink` is never followed, because the API builds it with its public
   `HOSTNAME`, which may not be reachable from the container.
 
