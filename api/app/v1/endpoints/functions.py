@@ -20,6 +20,21 @@ from app.utils.utils import pg_quote_ident
 
 _PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
+# SQL type of each Observation column the components set, for unnest.
+COLUMN_TYPES = {
+    "phenomenonTimeStart": "timestamptz",
+    "phenomenonTimeEnd": "timestamptz",
+    "resultType": "int",
+    "resultNumber": "float8",
+    "resultBoolean": "boolean",
+    "resultString": "text",
+    "resultJSON": "jsonb",
+    "resultTime": "timestamptz",
+    "resultQuality": "jsonb",
+    "validTime": "tstzrange",
+    "parameters": "jsonb",
+}
+
 
 def validate_role_identifier(username: str) -> str:
     if not isinstance(username, str) or not _PG_IDENTIFIER_RE.match(username):
