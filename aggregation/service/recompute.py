@@ -29,14 +29,14 @@ Period: every bucket that overlaps [--from, --to) is recalculated as a whole,
 with an upsert. A date is a whole day in the UTC offset of the configuration
 (--to included); a date and time without offset is in that offset too.
 Without --from the period starts at the domain start, without --to it ends at
-the saved watermark; buckets are never evaluated past the saved watermark,
+the Datastream's checkpoint; buckets are never evaluated past that checkpoint,
 as in the cycle, so the open bucket stays provisional.
 
 Intervals: --interval, by default those the cycle calculates for the
 Datastream (a sampled series skips the intervals not longer than its
 samplingFrequency; asking for one of them is an error for that Datastream).
 
-The watermark and the initialized flags are not changed. A Datastream not yet
+The checkpoints, global watermark and initialized flags are not changed. A Datastream not yet
 initialized is skipped: the next cycle calculates it from the start. Each
 Datastream takes the cycle lock, waiting while a cycle is running, and is
 committed on its own: cycles of the service can run between two of them.
@@ -228,9 +228,9 @@ def run_recompute(
             wait_for_lock(store, poll_seconds, sleep)
         try:
             config = store.configuration(datastream_id)
-            watermark = store.watermark()
             if config is None:
                 raise ValueError("no configuration")
+            watermark = config.checkpoint
             if watermark is None or not config.initialized:
                 report = DatastreamReport(
                     datastream_id,

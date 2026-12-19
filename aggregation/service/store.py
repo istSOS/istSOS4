@@ -16,8 +16,8 @@
 
 Reads configurations and state, writes results in the aggregation schema
 (psycopg 3). The Store never commits on its own: the caller decides the
-transactions (in the cycle: results per Datastream, watermark only when every
-Datastream succeeded). The only exception is the cycle lock (try_lock and
+transactions (in the cycle: results and checkpoint per Datastream). The only
+exception is the cycle lock (try_lock and
 unlock), a session advisory lock that ends its own short transaction.
 """
 
@@ -75,6 +75,7 @@ class Configuration:
     end_time: datetime | None
     missing_values: tuple[float, ...]
     initialized: bool
+    checkpoint: datetime | None = None
 
     @classmethod
     def from_row(cls, row: dict) -> "Configuration":
@@ -303,19 +304,31 @@ class Store:
         """Set the initialized flag of one Datastream."""
         with self.connection.cursor() as cursor:
             cursor.execute(
-                "UPDATE aggregation.datastream_configuration SET initialized = %s WHERE datastream_id = %s",
-                (initialized, datastream_id),
+                "UPDATE aggregation.datastream_configuration "
+                "SET initialized = %s, checkpoint = CASE WHEN %s THEN checkpoint ELSE NULL END "
+                "WHERE datastream_id = %s",
+                (initialized, initialized, datastream_id),
             )
 
-    def mark_initialized(self, datastream_ids) -> None:
-        """Set initialized = true for the given Datastreams."""
-        ids = list(datastream_ids)
-        if ids:
-            with self.connection.cursor() as cursor:
-                cursor.execute(
-                    "UPDATE aggregation.datastream_configuration SET initialized = TRUE WHERE datastream_id = ANY(%s)",
-                    (ids,),
+    def save_checkpoint(self, datastream_id: int, checkpoint: datetime) -> None:
+        """Save successful progress in the same transaction as the results."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE aggregation.datastream_configuration "
+                "SET initialized = TRUE, checkpoint = %s WHERE datastream_id = %s",
+                (checkpoint, datastream_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(
+                    f"Configuration for Datastream {datastream_id} no longer exists"
                 )
+
+    def reset_checkpoints(self) -> None:
+        """Force every Datastream to run from the start on its next cycle."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE aggregation.datastream_configuration SET checkpoint = NULL"
+            )
 
     def save_watermark(self, watermark: datetime | None) -> None:
         """Save the global watermark; None resets it."""

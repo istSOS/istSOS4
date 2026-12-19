@@ -14,6 +14,25 @@ docker exec -i istsos4-database psql -U postgres -d istsos < database/istsos_agg
 
 The script runs in one transaction: on any error nothing is created.
 
+### Upgrade an existing aggregation schema
+
+Back up the database, stop the aggregation worker and any manual aggregation
+commands, then run `database/migrate_aggregation_checkpoints.sql` once as the
+schema owner or a superuser. For example, from PowerShell in the repository
+root, with the database container running:
+
+```powershell
+Get-Content -Raw database\migrate_aggregation_checkpoints.sql | docker exec -i istsos4-database sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+```
+
+The migration copies the existing global watermark to initialized
+configurations. If no watermark exists, those configurations perform a first
+run again. Uninitialized configurations always perform a first run. The script
+is transactional and intentionally fails if already applied. Deploy the new
+API and worker only after migrating; do not run the old worker after migrating.
+Rebuild and restart the API and worker images afterward. New databases already
+include the column and must not run this migration.
+
 The script contains:
 
 1. the `datastream_configuration` table (settings per Datastream);
@@ -78,13 +97,18 @@ the Datastream from the start.
   `{}` = none. One-dimensional, no NULL, finite values.
 - **`initialized`** (default `false`): set by the service after the first complete
   calculation of the Datastream; read-only in the API.
+- **`checkpoint`**: last cycle successfully committed for this Datastream; set
+  atomically with its results. NULL requires a first run. It is internal and
+  not part of the `/Aggregations` response.
 
 ## Table `service_state`
 
 One single row with the global **`watermark`**: the database time (truncated to the
 second) at the start of the last successful cycle, NULL before the first one. At
-every cycle the service reads the observations whose `systemTimeValidity` starts
-after it, and saves the new watermark only if every Datastream succeeded.
+every cycle the service saves a new global watermark only if every Datastream
+succeeded. Incremental processing instead uses each Datastream's own
+`checkpoint`, so failures do not hold back the others. The global watermark
+is retained for compatibility and for resuming a re-enabled configuration.
 
 ## Result tables
 

@@ -20,7 +20,7 @@ The schema is created by `database/istsos_aggregation.sql`, described in
 ## Changes since the previous cycle
 
 `VERSIONING` (the same variable as the API) tells the service how to find the
-observations changed since the previous watermark:
+observations changed since each Datastream's previous checkpoint:
 
 - **with versioning** (`VERSIONING=1`): the observations whose current version
   was written after the watermark (`lower(systemTimeValidity)`). New, late and
@@ -69,9 +69,8 @@ API or the database, so most of the logic is tested without either.
 1. **Lock.** A writing cycle takes a PostgreSQL advisory lock
    (`Store.try_lock`). If another process holds it (the service, a manual run),
    the cycle is skipped. A `test_only` cycle writes nothing and takes no lock.
-2. **Watermark.** The new watermark is the database time truncated to the
-   second (`Store.database_now`); the previous one is read from
-   `aggregation.service_state`.
+2. **Watermark.** The cycle watermark is the database time truncated to the
+   second (`Store.database_now`).
 3. **Configurations.** The enabled configurations are read, then the
    transaction is closed: each Datastream is processed on its own.
 4. **Each Datastream** (`process_datastream`):
@@ -81,7 +80,7 @@ API or the database, so most of the logic is tested without either.
      which limits the calculation;
    - **plans** the buckets: every bucket of the domain on the first run
      (`plan_initial`), otherwise only what changed (`plan_datastream`, with the
-     observations changed since the previous watermark, the existing rows and,
+     observations changed since the Datastream's checkpoint, the existing rows and,
      for event series, the latest bucket written);
    - **calculates** the planned buckets of every interval together
      (`compute_plan`): `read_windows` groups the buckets that start within the
@@ -89,15 +88,13 @@ API or the database, so most of the logic is tested without either.
      reads its year once for all six intervals; each bucket is calculated with
      `calculate_bucket`;
    - **writes** the results with an upsert in batches of 2000 rows
-     (`WRITE_BATCH`) and, after a first run, marks the Datastream `initialized`
-     in the same transaction; then commits.
+     (`WRITE_BATCH`), marks the Datastream `initialized` and saves its new
+     checkpoint in the same transaction; then commits.
    An error stops only that Datastream; the others go on.
-5. **End.** Only if every Datastream succeeded the new watermark is saved.
-   Otherwise it stays where it was and the next cycle covers the same changes
-   again; the upsert makes the repetition harmless. A Datastream initialized in
-   that cycle continues from the previous watermark instead of repeating its
-   first run (only without any saved watermark, on the very first cycle, every
-   Datastream repeats it).
+5. **End.** Only if every Datastream succeeded is the global watermark saved.
+   It remains for compatibility; each Datastream uses its own checkpoint.
+   A failed Datastream retries from its last successful checkpoint, while the
+   others continue from theirs, including when the global watermark is NULL.
 
 ### Planning rules (`planning.py`)
 
@@ -166,7 +163,7 @@ default) and the fixed `utc_offset_minutes` (`buckets.py`). The domain starts at
 ### Writing (`store.py`)
 
 The `Store` never commits on its own: the cycle decides the transactions (the
-results of each Datastream, then the watermark). `upsert_results` writes on
+results and checkpoint of each Datastream, then the global watermark). `upsert_results` writes on
 `(datastream_id, bucket_start)` and sets `calculated_at` to the write time of
 each row.
 
@@ -228,6 +225,8 @@ python -m service.simulate --sampled 7 --event 17              # development onl
   cycle recalculates the Datastreams from the start. It takes ids
   (`--datastream-id`), names (`--datastreams`, separated by spaces or commas) or
   both, and changes nothing if one of them is unknown or has no configuration.
+  `--watermark` also resets the global watermark and all Datastream checkpoints,
+  so every Datastream runs from the start next time.
 - `recompute` recalculates, with an upsert, every bucket that overlaps
   `[--from, --to)` (see below).
 - `simulate` writes fake observations through the API every 10 minutes, to watch
@@ -236,7 +235,7 @@ python -m service.simulate --sampled 7 --event 17              # development onl
 ### Manual recalculation
 
 `python -m service.recompute` recalculates a period of some Datastreams
-without touching the watermark or the `initialized` flags, for example the past
+without touching the checkpoints, global watermark or `initialized` flags, for example the past
 months and years after a historical QC:
 
 - Datastreams: `--datastream-id` (ids), `--datastreams` (names, separated by
@@ -246,7 +245,7 @@ months and years after a historical QC:
   whole. A date is a whole day in the UTC offset of the configuration (`--to`
   included); a date and time without offset is in that offset too. Without
   `--from` the period starts at the domain start, without `--to` it ends at the
-  saved watermark. Buckets are never evaluated past the saved watermark.
+  Datastream's checkpoint. Buckets are never evaluated past that checkpoint.
 - Intervals: `--interval`, by default those the cycle calculates for each
   Datastream; an interval it skips (not longer than the samplingFrequency) is
   an error for that Datastream.

@@ -86,8 +86,12 @@ def test_configuration_round_trip(store, datastream_id):
     assert datastream_id in [
         c.datastream_id for c in store.enabled_configurations()
     ]
-    store.mark_initialized([datastream_id])
-    assert store.configuration(datastream_id).initialized
+    store.save_checkpoint(datastream_id, at(10))
+    config = store.configuration(datastream_id)
+    assert config.initialized and config.checkpoint == at(10)
+    store.set_initialized(datastream_id, False)
+    config = store.configuration(datastream_id)
+    assert not config.initialized and config.checkpoint is None
 
 
 def test_datastream_ids_by_name(store, datastream_id):
@@ -103,6 +107,18 @@ def test_datastream_ids_by_name(store, datastream_id):
 def test_watermark(store):
     store.save_watermark(at(10))
     assert store.watermark() == at(10)
+
+
+def test_reset_checkpoints_clears_progress_without_disabling(store, datastream_id):
+    store.query_rows(
+        "INSERT INTO aggregation.datastream_configuration (datastream_id, min_input_quality) "
+        "VALUES (%s, 0) RETURNING id",
+        (datastream_id,),
+    )
+    store.save_checkpoint(datastream_id, at(10))
+    store.reset_checkpoints()
+    config = store.configuration(datastream_id)
+    assert config.initialized and config.checkpoint is None
 
 
 def test_upsert_inserts_then_replaces(store, datastream_id):

@@ -96,7 +96,7 @@ class FakeStore:
         self.pending = {}
         self.committed_watermark = watermark
         self.pending_watermark = None
-        self.pending_initialized = []
+        self.pending_checkpoints = {}
         self.commits = 0
         self.locked_elsewhere = False
         self.lock_calls = []
@@ -141,8 +141,8 @@ class FakeStore:
             self.pending[(ds, interval, r.bucket_start)] = r
         return len(results)
 
-    def mark_initialized(self, ids):
-        self.pending_initialized.extend(ids)
+    def save_checkpoint(self, ds, checkpoint):
+        self.pending_checkpoints[ds] = checkpoint
 
     def save_watermark(self, watermark):
         self.pending_watermark = watermark
@@ -151,16 +151,18 @@ class FakeStore:
         self.commits += 1
         self.rows.update(self.pending)
         self.pending = {}
-        for ds in self.pending_initialized:
-            self.configs[ds] = replace(self.configs[ds], initialized=True)
-        self.pending_initialized = []
+        for ds, checkpoint in self.pending_checkpoints.items():
+            self.configs[ds] = replace(
+                self.configs[ds], initialized=True, checkpoint=checkpoint
+            )
+        self.pending_checkpoints = {}
         if self.pending_watermark is not None:
             self.committed_watermark = self.pending_watermark
             self.pending_watermark = None
 
     def rollback(self):
         self.pending = {}
-        self.pending_initialized = []
+        self.pending_checkpoints = {}
         self.pending_watermark = None
 
     def count(self, ds, interval):
@@ -327,16 +329,77 @@ def test_a_failing_datastream_keeps_the_watermark():
     assert not store.configs[21].initialized
 
 
-def test_without_any_saved_watermark_the_first_run_is_repeated():
+def test_healthy_datastream_advances_without_a_global_watermark():
     source = sampled_source()
     source.info[21] = DatastreamInfo(21, None, 0)
     store = FakeStore([config(20), config(21)], now=at(12, 5))
     run_cycle(store, source)
+    assert store.configs[20].checkpoint == at(12, 5)
+    assert store.configs[21].checkpoint is None
     store.now = at(12, 15)
     report = run_cycle(store, source)
-    assert report.datastreams[
-        0
-    ].initial  # no watermark yet: nothing to continue from
+    assert not report.datastreams[0].initial
+    assert store.configs[20].checkpoint == at(12, 15)
+    assert store.configs[21].checkpoint is None
+
+
+@pytest.mark.parametrize("changes", [ChangeDetection(), NO_VERSIONING])
+def test_failed_datastream_catches_up_from_its_own_checkpoint(changes):
+    source = sampled_source()
+    source.info[21] = DatastreamInfo(21, TEN, 0)
+    source.add(21, Observation(at(11, 10), 1.0), at(11, 11))
+    store = FakeStore([config(20), config(21)], now=at(12, 5))
+    run_cycle(store, source, changes=changes)
+
+    source.info[21] = DatastreamInfo(21, None, 0)
+    source.add(21, Observation(at(12, 10), 42.0), at(12, 11))
+    store.now = at(12, 15)
+    run_cycle(store, source, changes=changes)
+    assert store.configs[20].checkpoint == at(12, 15)
+    assert store.configs[21].checkpoint == at(12, 5)
+
+    source.info[21] = DatastreamInfo(21, TEN, 0)
+    store.now = at(12, 25)
+    report = run_cycle(store, source, changes=changes)
+    assert report.ok and not report.datastreams[1].initial
+    assert store.rows[(21, "PT1H", at(12))].sum_value == 42.0
+    assert store.configs[21].checkpoint == at(12, 25)
+
+
+def test_healthy_datastream_returns_to_short_lookback_after_midnight(monkeypatch):
+    source = sampled_source()
+    source.info[21] = DatastreamInfo(21, None, 0)
+    store = FakeStore([config(20), config(21)], now=at(23, 55))
+    run_cycle(store, source, changes=NO_VERSIONING)
+
+    reads = []
+    observations = source.observations
+
+    def track_read(ds, start, end):
+        reads.append((ds, start, end))
+        return observations(ds, start, end)
+
+    monkeypatch.setattr(source, "observations", track_read)
+    store.now = at(0, 5, day=26)
+    run_cycle(store, source, changes=NO_VERSIONING)
+    assert reads[0] == (20, at(23, 55) - timedelta(days=7), store.now)
+    reads.clear()
+    store.now = at(0, 15, day=26)
+    run_cycle(store, source, changes=NO_VERSIONING)
+    assert reads[0] == (20, at(0, 5, day=26) - timedelta(hours=6), store.now)
+
+
+def test_checkpoint_failure_rolls_back_results():
+    class CheckpointFailureStore(FakeStore):
+        def save_checkpoint(self, ds, checkpoint):
+            raise RuntimeError("checkpoint write failed")
+
+    store = CheckpointFailureStore([config(20)], now=at(12, 5))
+    report = run_cycle(store, sampled_source())
+    assert "checkpoint write failed" in report.datastreams[0].error
+    assert not store.rows
+    assert not store.configs[20].initialized
+    assert store.configs[20].checkpoint is None
 
 
 def test_a_failure_does_not_repeat_the_first_run_of_the_others():
@@ -361,7 +424,7 @@ def test_a_failure_does_not_repeat_the_first_run_of_the_others():
     )
     assert store.configs[21].initialized and not store.configs[22].initialized
 
-    # 22 fixed: only 22 repeats the first run, 21 continues from the old watermark
+    # 22 fixed: only 22 needs a first run; 21 uses its own checkpoint.
     source.info[22] = DatastreamInfo(22, TEN, 0)
     store.now = at(12, 25)
     report = run_cycle(store, source)

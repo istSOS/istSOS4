@@ -354,6 +354,81 @@ def test_patch_keeps_initialized(client, store):
     assert patched["initialized"] is True
 
 
+def test_reenabling_uses_global_watermark_without_changing_enabled_checkpoints(
+    client, store
+):
+    document = post(client).json()
+    path = f"/Aggregations({document['id']})"
+    previous = datetime(2026, 11, 25, 10, tzinfo=UTC)
+    current = datetime(2026, 11, 25, 11, tzinfo=UTC)
+    run(
+        store,
+        "UPDATE aggregation.datastream_configuration SET initialized=true, checkpoint=$1 WHERE id=$2",
+        previous,
+        document["id"],
+    )
+    run(store, "UPDATE aggregation.service_state SET watermark=$1", current)
+    assert client.patch(path, json={"enabled": True}).status_code == 200
+    assert run(
+        store,
+        "SELECT checkpoint FROM aggregation.datastream_configuration WHERE id=$1",
+        document["id"],
+        fetch=True,
+    )[0][0] == previous
+    assert client.patch(path, json={"enabled": False}).status_code == 200
+    assert client.patch(path, json={"enabled": True}).status_code == 200
+    assert run(
+        store,
+        "SELECT checkpoint FROM aggregation.datastream_configuration WHERE id=$1",
+        document["id"],
+        fetch=True,
+    )[0][0] == current
+
+
+@pytest.mark.parametrize("with_watermark", [False, True])
+def test_checkpoint_migration_preserves_existing_progress(
+    client, store, with_watermark
+):
+    first = post(client, datastreamId=1).json()
+    second = post(client, datastreamId=2).json()
+    watermark = (
+        datetime(2026, 11, 25, 10, tzinfo=UTC) if with_watermark else None
+    )
+    migration = (
+        ROOT / "database" / "migrate_aggregation_checkpoints.sql"
+    ).read_text()
+    migration = migration.replace("BEGIN;", "", 1).replace("COMMIT;", "", 1)
+
+    async def verify():
+        connection = await asyncpg.connect(ADMIN_DSN, database=store[0])
+        transaction = connection.transaction()
+        await transaction.start()
+        try:
+            await connection.execute(
+                "UPDATE aggregation.datastream_configuration SET initialized=true WHERE id=$1",
+                first["id"],
+            )
+            await connection.execute(
+                "UPDATE aggregation.service_state SET watermark=$1", watermark
+            )
+            await connection.execute(
+                "ALTER TABLE aggregation.datastream_configuration DROP COLUMN checkpoint"
+            )
+            await connection.execute(migration)
+            rows = await connection.fetch(
+                "SELECT id, checkpoint FROM aggregation.datastream_configuration ORDER BY id"
+            )
+            assert [(row["id"], row["checkpoint"]) for row in rows] == [
+                (first["id"], watermark),
+                (second["id"], None),
+            ]
+        finally:
+            await transaction.rollback()
+            await connection.close()
+
+    asyncio.run(verify())
+
+
 def test_delete_keeps_results_and_recreate_starts_from_scratch(client, store):
     document = post(client).json()
     run(

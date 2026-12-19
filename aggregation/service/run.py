@@ -104,7 +104,7 @@ def print_report(report: CycleReport, show: int) -> None:
         print("\ntest only: watermark not saved")
     else:
         print(
-            f"\nwatermark {'saved' if report.watermark_saved else 'NOT saved (some Datastreams failed)'}"
+            f"\nglobal watermark {'saved' if report.watermark_saved else 'NOT saved (some Datastreams failed; successful checkpoints saved)'}"
         )
 
 
