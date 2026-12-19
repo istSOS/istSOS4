@@ -84,6 +84,11 @@ def parse_mask(value) -> int | None:
     return None
 
 
+def is_no_data(value) -> bool:
+    """True only for the zero mask, which denotes an observation with no data."""
+    return parse_mask(value) == 0
+
+
 def check_level(checks: tuple[int, ...]) -> int:
     """Level 0-3 from the check pairs (unused pairs are ignored)."""
     statuses = {pair for pair in checks if pair != UNUSED}

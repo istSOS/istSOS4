@@ -69,6 +69,54 @@ def test_empty_missing_values_keeps_the_sentinel():
     assert status is Status.ACCEPTED and value == -999.9
 
 
+@pytest.mark.parametrize("quality", [0, "0"])
+@pytest.mark.parametrize("ignore_quality", [False, True])
+@pytest.mark.parametrize("value", [999.9, -999.0, -9999.0, -999.99])
+def test_no_data_quality_is_missing(quality, ignore_quality, value):
+    settings = sampled(min_input_quality=0, ignore_quality=ignore_quality)
+    status = classify(Observation(at(10), value, quality), settings)[0]
+    assert status is Status.MISSING
+
+
+@pytest.mark.parametrize("quality", [100, "100"])
+@pytest.mark.parametrize("ignore_quality", [False, True])
+def test_legacy_quality_code_is_not_taken_for_no_data(quality, ignore_quality):
+    settings = sampled(
+        constraint_count=2, min_input_quality=0, ignore_quality=ignore_quality
+    )
+    assert (
+        classify(Observation(at(10), 1, quality), settings)[0]
+        is Status.ACCEPTED
+    )
+
+
+@pytest.mark.parametrize("min_input_quality", [0, 3])
+@pytest.mark.parametrize("ignore_quality", [False, True])
+def test_filled_gap_is_not_aggregated(min_input_quality, ignore_quality):
+    observations = [
+        Observation(at(10) + TEN_MINUTES * k, 1.0, GOOD)
+        for k in range(1, 6)
+    ] + [Observation(at(11), 999.9, "0")]
+    result = calculate_bucket(
+        HOUR,
+        observations,
+        sampled(
+            min_input_quality=min_input_quality, ignore_quality=ignore_quality
+        ),
+        until=at(12),
+    )
+    assert (result.count_value, result.sum_value, result.max_value) == (
+        5,
+        5.0,
+        1.0,
+    )
+    assert result.avg_value == 1.0
+    assert (result.count_total, result.count_numeric, result.count_accepted) == (
+        6, 5, 5
+    )
+    assert result.coverage == pytest.approx(5 / 6)
+
+
 def test_rejected_and_accepted():
     assert (
         classify(Observation(at(10), 1, BAD), sampled())[0] is Status.REJECTED
