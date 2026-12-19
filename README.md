@@ -26,6 +26,9 @@ To start the Docker services, run:
 docker compose -f dev_docker-compose.yml up -d
 ```
 
+For an existing database upgrading to per-Datastream aggregation checkpoints,
+follow the migration instructions in [Aggregation schema](database/README_AGGREGATION.md).
+
 To switch off the services:
 
 ```sh

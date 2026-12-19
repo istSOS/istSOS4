@@ -32,8 +32,8 @@ Environment (besides those in settings.py):
 VERSIONING and the windows used without it (AGGREGATION_LOOKBACK,
 AGGREGATION_DAILY_LOOKBACK) are read at startup; the mode is logged.
 
-A failed cycle is only logged: the watermark is not saved, so the next cycle
-covers the same changes. If a cycle lasts longer than the interval, the missed
+A failed Datastream keeps its checkpoint and retries in the next cycle; other
+Datastreams retain their progress. If a cycle lasts longer than the interval, the missed
 times are skipped and the service waits for the next one. SIGTERM or SIGINT
 stop the service after the current cycle; if the process is killed during a
 cycle, results already committed stay and the next start repeats the cycle.
@@ -157,7 +157,7 @@ def log_report(report: CycleReport, seconds: float) -> None:
     rows = sum(sum(ds.written.values()) for ds in report.datastreams)
     if failed:
         logger.error(
-            "cycle finished in %.1f s: %d datastreams, failed %s, %d rows written, watermark NOT saved",
+            "cycle finished in %.1f s: %d datastreams, failed %s, %d rows written, global watermark NOT saved; successful checkpoints saved",
             seconds,
             len(report.datastreams),
             failed,

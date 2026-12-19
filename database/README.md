@@ -22,8 +22,9 @@ for the fields.
 New database images install the aggregation schema automatically: `database/Dockerfile`
 loads `istsos_aggregation.sql` (tables, constraints and watermark are described in
 [README_AGGREGATION.md](README_AGGREGATION.md)).
-Existing databases are not migrated: rebuild them from the image. All six intervals are
-predefined. The configuration table is
+Existing databases require an explicit migration for per-Datastream checkpoints;
+see [aggregation schema upgrade](README_AGGREGATION.md#upgrade-an-existing-aggregation-schema).
+All six intervals are predefined. The configuration table is
 available with or without versioning and with duplicate names allowed.
 
 The table `aggregation.datastream_configuration` has a unique, non-null

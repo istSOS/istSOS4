@@ -65,7 +65,10 @@ async def patch_aggregation_configuration(
         await ensure_configuration_available(connection)
         await fetch_configuration(connection, aggregation_id, for_update=True)
         row = await connection.fetchrow(
-            f"UPDATE {TABLE} SET enabled=$2 WHERE id=$1 RETURNING *;",
+            f"UPDATE {TABLE} SET enabled=$2, "
+            "checkpoint=CASE WHEN NOT enabled AND $2 THEN "
+            "(SELECT watermark FROM aggregation.service_state) "
+            "ELSE checkpoint END WHERE id=$1 RETURNING *;",
             aggregation_id,
             enabled,
         )

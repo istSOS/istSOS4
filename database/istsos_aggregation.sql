@@ -67,6 +67,8 @@ CREATE TABLE aggregation.datastream_configuration (
     "missing_values" DOUBLE PRECISION[] NOT NULL DEFAULT '{-999.9}',
     -- Set by the service after the first complete calculation of this Datastream.
     "initialized" BOOLEAN NOT NULL DEFAULT FALSE,
+    -- Last cycle successfully committed for this Datastream.
+    "checkpoint" TIMESTAMPTZ CHECK (isfinite("checkpoint")),
     CONSTRAINT configuration_event_reference
         CHECK (("mode" = 'event') = ("reference_datastream_id" IS NOT NULL)),
     CONSTRAINT configuration_reference_not_self

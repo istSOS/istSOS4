@@ -78,7 +78,7 @@ def test_list_reset_remove(store, datastream_id, capsys):
         datetime(2026, 11, 25, 11, tzinfo=CET),
     )
     store.upsert_results(datastream_id, "PT1H", [result(bucket)])
-    store.mark_initialized([datastream_id])
+    store.save_checkpoint(datastream_id, bucket.end)
 
     run(parse("list"), store)
     assert f"datastream {datastream_id}" in capsys.readouterr().out
@@ -86,6 +86,7 @@ def test_list_reset_remove(store, datastream_id, capsys):
     assert run(parse("reset", "--datastream-id", ds), store) == 0
     assert store.result_counts(datastream_id)["PT1H"] == 0
     assert not store.configuration(datastream_id).initialized
+    assert store.configuration(datastream_id).checkpoint is None
 
     assert run(parse("remove", "--datastream-id", ds), store) == 0
     assert store.configuration(datastream_id) is None
@@ -111,6 +112,24 @@ def test_delete_results_in_a_range(store, datastream_id):
 
 
 @needs_db
+def test_reset_watermark_clears_checkpoints(store, datastream_id):
+    store.query_rows(
+        "INSERT INTO aggregation.datastream_configuration (datastream_id, min_input_quality) "
+        "VALUES (%s, 0) RETURNING id",
+        (datastream_id,),
+    )
+    checkpoint = datetime(2026, 11, 25, 11, tzinfo=CET)
+    store.save_checkpoint(datastream_id, checkpoint)
+    store.save_watermark(checkpoint)
+    assert (
+        run(parse("reset", "--datastream-id", str(datastream_id), "--watermark"), store)
+        == 0
+    )
+    assert store.watermark() is None
+    assert store.configuration(datastream_id).checkpoint is None
+
+
+@needs_db
 def test_reset_by_name_and_refusal(store, datastream_id, capsys):
     name = store.query_rows(
         'SELECT name FROM sensorthings."Datastream" WHERE id = %s',
@@ -121,7 +140,7 @@ def test_reset_by_name_and_refusal(store, datastream_id, capsys):
         "VALUES (%s, 0) RETURNING id",
         (datastream_id,),
     )
-    store.mark_initialized([datastream_id])
+    store.save_checkpoint(datastream_id, datetime(2026, 11, 25, 11, tzinfo=CET))
     bucket = Bucket(
         datetime(2026, 11, 25, 10, tzinfo=CET),
         datetime(2026, 11, 25, 11, tzinfo=CET),

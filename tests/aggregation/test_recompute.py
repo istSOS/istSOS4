@@ -131,7 +131,9 @@ def test_not_initialized_is_skipped_and_test_only_writes_nothing():
 
 def test_waits_for_the_lock_and_goes_on_after_a_failure():
     source, store = initialized_store()
-    store.configs[21] = replace(config(21), initialized=True)  # no info: fails
+    store.configs[21] = replace(
+        config(21), initialized=True, checkpoint=at(12, 5)
+    )  # no info: fails
     store.busy = 2
     sleeps = []
     reports = run_recompute(
@@ -154,6 +156,7 @@ def test_event_series_recompute_up_to_the_reference():
     event = replace(
         config(30, mode="event", reference_datastream_id=20),
         initialized=True,
+        checkpoint=at(12, 5),
     )
     store.configs[30] = event
     reports = recompute(store, source, [30], Period(intervals=("PT10M",)))
@@ -162,6 +165,14 @@ def test_event_series_recompute_up_to_the_reference():
     assert store.rows[(30, "PT10M", at(10, 10))].sum_value == pytest.approx(
         0.2
     )
+
+
+def test_recompute_uses_datastream_checkpoint_when_global_watermark_is_stale():
+    source, store = initialized_store()
+    store.committed_watermark = at(11)
+    report = recompute(store, source, [20])[0]
+    assert report.error is None
+    assert report.until == at(12, 5)
 
 
 def test_bounds_in_the_offset_of_the_configuration():

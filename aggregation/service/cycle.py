@@ -15,15 +15,9 @@
 """Aggregation cycle.
 
 One cycle over every enabled configuration: plan the buckets, read the
-observations, calculate and write the results. The results of each
-Datastream are committed as soon as it is done, together with its
-initialized flag after a first run; the new watermark only when every
-enabled Datastream succeeded (all or nothing). With test_only nothing is
-written.
-
-A Datastream initialized in a cycle whose watermark is not saved reads, at
-the next cycle, the changes since the previous watermark: a part its first
-run already covered, rewritten with the same values by the upsert.
+observations, calculate and write the results. Each Datastream commits its
+results and checkpoint together. The global watermark remains the last
+fully successful cycle for compatibility. With test_only nothing is written.
 
 Changes since the previous watermark (ChangeDetection):
 
@@ -425,7 +419,7 @@ def cycle_steps(
     datastream_ids: list[int] | None,
     changes: ChangeDetection = ChangeDetection(),
 ) -> CycleReport:
-    """The cycle itself: plan, calculate and write every Datastream (with its initialized flag), then the watermark."""
+    """Process each Datastream and commit its results with its checkpoint."""
     watermark = store.database_now()
     previous = store.watermark()
     report = CycleReport(watermark, previous, test_only)
@@ -452,17 +446,14 @@ def cycle_steps(
                 source,
                 config,
                 watermark,
-                previous,
+                config.checkpoint,
                 test_only,
                 changes,
             )
             if test_only:
                 store.rollback()
             else:
-                if datastream_report.initial:
-                    store.mark_initialized(
-                        [config.datastream_id]
-                    )  # same transaction as its results
+                store.save_checkpoint(config.datastream_id, watermark)
                 store.commit()
             logger.info(
                 "datastream %d: %s run until %s, planned %s, rows %s, %.1f s",
@@ -500,6 +491,6 @@ def cycle_steps(
         logger.info("watermark saved: %s", watermark.isoformat())
     else:
         logger.warning(
-            "some Datastreams failed: watermark not saved, next cycle repeats"
+            "some Datastreams failed: global watermark not saved; failed Datastreams will retry"
         )
     return report

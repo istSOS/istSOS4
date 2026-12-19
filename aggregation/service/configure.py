@@ -228,7 +228,8 @@ def run(args: argparse.Namespace, store: Store) -> int:
             )
         if args.watermark:
             store.save_watermark(None)
-            print("global watermark reset")
+            store.reset_checkpoints()
+            print("global watermark and all Datastream checkpoints reset")
         store.commit()
         return 0
     raise AssertionError(args.command)
