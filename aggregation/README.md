@@ -92,12 +92,14 @@ API or the database, so most of the logic is tested without either.
      (`WRITE_BATCH`) and, after a first run, marks the Datastream `initialized`
      in the same transaction; then commits.
    An error stops only that Datastream; the others go on.
-5. **End.** Only if every Datastream succeeded the new watermark is saved.
-   Otherwise it stays where it was and the next cycle covers the same changes
-   again; the upsert makes the repetition harmless. A Datastream initialized in
-   that cycle continues from the previous watermark instead of repeating its
-   first run (only without any saved watermark, on the very first cycle, every
-   Datastream repeats it).
+5. **End.** Each Datastream that succeeded saves the new watermark as its
+   own (`datastream_configuration.watermark`), in the same transaction as its
+   results; the global watermark is saved only if every Datastream succeeded.
+   Each Datastream continues from its own watermark, or from the global one
+   when it has none yet, so a Datastream that keeps failing (for example its
+   `samplingFrequency` was removed) does not make the others repeat their
+   first run or read a growing window at every cycle. Once fixed, it catches
+   up from its last success.
 
 ### Planning rules (`planning.py`)
 

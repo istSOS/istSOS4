@@ -228,9 +228,14 @@ def run_recompute(
             wait_for_lock(store, poll_seconds, sleep)
         try:
             config = store.configuration(datastream_id)
-            watermark = store.watermark()
             if config is None:
                 raise ValueError("no configuration")
+            # The watermark of the Datastream, or the global one if it has none.
+            watermark = (
+                config.watermark
+                if config.watermark is not None
+                else store.watermark()
+            )
             if watermark is None or not config.initialized:
                 report = DatastreamReport(
                     datastream_id,

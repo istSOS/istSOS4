@@ -16,9 +16,8 @@
 
 Only 'enabled' can change. Disabled, the Datastream is skipped by the service
 and its results stay readable (e.g. a dismissed station). Enabled again, it
-continues from the current watermark: changes made to its observations while
-it was disabled are not picked up (delete and create the configuration again
-to recalculate everything).
+continues from its own watermark (the last cycle it succeeded in), so the
+changes made to its observations while it was disabled are picked up then.
 """
 
 from typing import Annotated
@@ -46,8 +45,8 @@ v1 = APIRouter(tags=["Aggregations"])
     summary="Enable or disable an aggregation configuration",
     description=(
         "Only 'enabled' can be changed. Disabled: the service stops updating the "
-        "Datastream, its results stay readable. Enabled again: it continues from the "
-        "current watermark. To change anything else, delete and create again."
+        "Datastream, its results stay readable. Enabled again: it continues from "
+        "where it stopped. To change anything else, delete and create again."
     ),
 )
 async def patch_aggregation_configuration(

@@ -16,8 +16,8 @@
 
 Reads configurations and state, writes results in the aggregation schema
 (psycopg 3). The Store never commits on its own: the caller decides the
-transactions (in the cycle: results per Datastream, watermark only when every
-Datastream succeeded). The only exception is the cycle lock (try_lock and
+transactions (in the cycle: results and watermark per Datastream, global
+watermark only when every Datastream succeeded). The only exception is the cycle lock (try_lock and
 unlock), a session advisory lock that ends its own short transaction.
 """
 
@@ -75,6 +75,7 @@ class Configuration:
     end_time: datetime | None
     missing_values: tuple[float, ...]
     initialized: bool
+    watermark: datetime | None = None  # last cycle this Datastream succeeded
 
     @classmethod
     def from_row(cls, row: dict) -> "Configuration":
@@ -316,6 +317,23 @@ class Store:
                     "UPDATE aggregation.datastream_configuration SET initialized = TRUE WHERE datastream_id = ANY(%s)",
                     (ids,),
                 )
+
+    def save_datastream_watermark(
+        self, datastream_id: int, watermark: datetime
+    ) -> None:
+        """Save the watermark of one Datastream (the cycle it succeeded in)."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE aggregation.datastream_configuration SET watermark = %s WHERE datastream_id = %s",
+                (watermark, datastream_id),
+            )
+
+    def clear_datastream_watermarks(self) -> None:
+        """Remove the watermark of every Datastream (they use the global one again)."""
+        with self.connection.cursor() as cursor:
+            cursor.execute(
+                "UPDATE aggregation.datastream_configuration SET watermark = NULL"
+            )
 
     def save_watermark(self, watermark: datetime | None) -> None:
         """Save the global watermark; None resets it."""

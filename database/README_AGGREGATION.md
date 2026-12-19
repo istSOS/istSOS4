@@ -45,7 +45,7 @@ the Datastream from the start.
   its configuration and its results (`ON DELETE CASCADE`).
 - **`enabled`** (default `true`): with `false` the service skips the Datastream and
   its results stay readable (e.g. a dismissed station). Enabled again, it continues
-  from the current watermark: changes made while it was disabled are not seen.
+  from its own watermark: changes made while it was disabled are read then.
 - **`mode`** (default `sampled`):
   - `sampled`: continuous series. Needs a `samplingFrequency` (fixed ISO 8601
     duration, e.g. `PT10M`) in the Datastream properties, used for the expected
@@ -78,13 +78,17 @@ the Datastream from the start.
   `{}` = none. One-dimensional, no NULL, finite values.
 - **`initialized`** (default `false`): set by the service after the first complete
   calculation of the Datastream; read-only in the API.
+- **`watermark`**: set by the service, the watermark of the last cycle in which the
+  Datastream succeeded; the next cycle reads its changes from there. NULL: the
+  global watermark is used. Not exposed by the API.
 
 ## Table `service_state`
 
 One single row with the global **`watermark`**: the database time (truncated to the
 second) at the start of the last successful cycle, NULL before the first one. At
 every cycle the service reads the observations whose `systemTimeValidity` starts
-after it, and saves the new watermark only if every Datastream succeeded.
+after it, and saves the new watermark only if every Datastream succeeded. A
+Datastream with its own `watermark` (see the configuration) continues from that one.
 
 ## Result tables
 
@@ -158,7 +162,8 @@ does what the API does not:
   bucket;
 - `reset --datastream-id N ... | --datastreams NAME,... [--watermark]`: deletes the
   results of the Datastreams and sets `initialized = false` (the next cycle
-  recalculates them); with `--watermark` also clears the watermark.
+  recalculates them); with `--watermark` also clears the global watermark and those
+  of the Datastreams.
 
 `python -m service.recompute` recalculates a period of some Datastreams (for
 example past months and years after a historical QC) without a reset: see
