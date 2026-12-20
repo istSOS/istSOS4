@@ -120,7 +120,7 @@ services:
     build:
       context: ./dummy_data
       dockerfile: Dockerfile
-    restart: on-failure
+    restart: "no"
     container_name: istsos4-dummy-data
     environment:
       HOSTNAME: ${HOSTNAME}

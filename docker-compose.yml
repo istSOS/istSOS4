@@ -110,7 +110,7 @@ services:
 
   dummy_data:
     image: ghcr.io/istsos/istsos4/dummy_data:1.12
-    restart: on-failure
+    restart: "no"
     container_name: istsos4-dummy-data
     environment:
       HOSTNAME: ${HOSTNAME}
