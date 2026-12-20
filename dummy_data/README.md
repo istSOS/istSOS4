@@ -60,10 +60,15 @@ window; they do not participate in this lock. Observation and time sampling rule
 remain the same: the first sample follows `START_DATETIME` by one `FREQUENCY`, and
 the final sample may exceed the interval if it is not evenly divisible.
 
-On failure the process exits nonzero and only the current transaction rolls back;
-earlier batches remain committed. Set `RESUME=1` to continue an interrupted load
-as described below. Without this option, duplicate generated Thing names are
-rejected. **`CLEAR_DATA=1` deletes all core data, including non-dummy data**;
+Both Compose files run `dummy_data` as a one-shot job. After a successful load,
+set `DUMMY_DATA=0` and `CLEAR_DATA=0` before starting the stack again. If you
+leave `DUMMY_DATA=1` with both `RESUME` and `CLEAR_DATA` disabled, the loader
+rejects existing dummy Thing names and exits with an error. Compose does not
+retry the failed job.
+
+On failure only the current transaction rolls back. Earlier batches remain
+committed. Set `RESUME=1` to continue an interrupted load as described below.
+**`CLEAR_DATA=1` deletes all core data, including non-dummy data**;
 it preserves the configured authorization User and does not reset sequences.
 Clearing is transactional and maintains normal versioning behavior.
 
