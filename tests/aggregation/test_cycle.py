@@ -470,6 +470,41 @@ def test_compute_plan_reads_each_window_once():
     assert source.reads == 1  # 2 days fit in one 7-day read
 
 
+@pytest.mark.parametrize(
+    "boundary_mode, expected_sums",
+    [
+        ("right_closed", [0.0, 6.0]),
+        ("left_closed", [6.0, 0.0]),
+    ],
+)
+def test_compute_plan_assigns_interval_observations_to_the_correct_bucket(
+    boundary_mode, expected_sums
+):
+    source = FakeSource()
+    source.add(
+        20,
+        Observation(
+            at(10, 50),
+            6.0,
+            phenomenon_time_end=at(11, 10),
+        ),
+        at(11, 20),
+    )
+    settings = CalculationSettings(
+        min_input_quality=0,
+        mode="event",
+        ignore_quality=True,
+        boundary_mode=boundary_mode,
+    )
+    buckets = (Bucket(at(10), at(11)), Bucket(at(11), at(12)))
+
+    results = compute_plan(
+        source, 20, Plan(at(12), {"PT1H": buckets}), settings, None
+    )
+
+    assert [result.sum_value for result in results["PT1H"]] == expected_sums
+
+
 def test_a_year_bucket_reads_its_year_once_for_every_interval():
     year = Bucket(
         datetime(2026, 1, 1, tzinfo=CET), datetime(2027, 1, 1, tzinfo=CET)
