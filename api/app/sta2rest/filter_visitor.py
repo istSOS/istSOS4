@@ -702,10 +702,13 @@ class FilterVisitor(visitor.NodeVisitor):
         return extract("minute", self.visit(field))
 
     def func_second(self, field: ast._Node) -> functions.Function:
-        return extract("second", self.visit(field))
+        # extract(second) includes the fraction (45.25), second() is 45
+        return functions.func.floor(extract("second", self.visit(field)))
 
     def func_fractionalseconds(self, field: ast._Node) -> functions.Function:
-        return extract("microsecond", self.visit(field)) / 1000000.0
+        # only the fraction of the seconds (0.25 for 12:30:45.25)
+        seconds = extract("second", self.visit(field))
+        return seconds - functions.func.floor(seconds)
 
     def func_totaloffsetminutes(self, field: ast._Node) -> functions.Function:
         return extract("timezone_hour", self.visit(field)) * 60 + extract(

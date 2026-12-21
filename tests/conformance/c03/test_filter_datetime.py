@@ -127,6 +127,43 @@ def test_fractionalseconds(client, seed):
     ) == all_results(seed)
 
 
+@pytest.mark.parametrize(
+    "pred, matches",
+    [
+        ("second(phenomenonTime) eq 45", True),
+        ("second(phenomenonTime) eq 45.25", False),
+        ("fractionalseconds(phenomenonTime) eq 0.25", True),
+        ("fractionalseconds(phenomenonTime) eq 45.25", False),
+    ],
+)
+def test_second_and_fractionalseconds_split_the_seconds(
+    client, seed, pred, matches
+):
+    """req/request-data/built-in-query-functions -- for 12:30:45.25,
+    second() is the whole seconds (45) and fractionalseconds() only the
+    fraction (0.25), as in OData.
+    """
+    resp = client.create(
+        "Observations",
+        {
+            "result": 1,
+            "phenomenonTime": "2015-03-04T12:30:45.250Z",
+            "Datastream": {"@iot.id": seed.datastream_ids[0]},
+        },
+    )
+    assert resp.status_code == 201, resp.text[:400]
+    obs_id = resp.headers["location"].rsplit("(", 1)[1].rstrip(")")
+    try:
+        doc = fetch(
+            client,
+            "Observations",
+            {"$filter": f"@iot.id eq {obs_id} and ({pred})"},
+        )
+        assert (len(values(doc)) == 1) == matches, f"{pred}: {values(doc)}"
+    finally:
+        client.delete(f"Observations({obs_id})")
+
+
 def test_totaloffsetminutes(client, seed):
     """req/request-data/built-in-query-functions -- totaloffsetminutes(): seed times are UTC."""
     assert time_filter(
