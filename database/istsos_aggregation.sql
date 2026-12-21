@@ -57,7 +57,9 @@ CREATE TABLE aggregation.datastream_configuration (
     -- Instant returned by the API as phenomenonTime: right = bucket end, left = bucket start.
     "label" VARCHAR(5) NOT NULL DEFAULT 'right'
         CHECK ("label" IN ('right', 'left')),
-    -- Fixed offset (no daylight saving) used to align all buckets.
+    -- Optional IANA timezone; when NULL, use the fixed UTC offset below.
+    "bucket_timezone" TEXT,
+    -- Fixed offset (no daylight saving), used when bucket_timezone is NULL.
     "utc_offset_minutes" SMALLINT NOT NULL DEFAULT 60
         CHECK ("utc_offset_minutes" BETWEEN -840 AND 840),
     -- NULL start_time: start of the Datastream phenomenonTime. NULL end_time: no limit.

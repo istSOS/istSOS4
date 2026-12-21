@@ -15,14 +15,15 @@
 """Bucket alignment.
 
 Finds which aggregation bucket an instant belongs to, for the six intervals
-(10 minutes, 1 hour, 1 day, 7 days, 1 month, 1 year). Buckets are aligned on a
-fixed UTC offset, without daylight saving: 7-day buckets start on Monday,
-months and years follow the calendar. ``right_closed`` buckets are
+(10 minutes, 1 hour, 1 day, 7 days, 1 month, 1 year). Buckets are aligned on
+the configured timezone: 7-day buckets start on Monday, months and years
+follow the calendar. ``right_closed`` buckets are
 ``(start, end]``, ``left_closed`` buckets are ``[start, end)``.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 INTERVALS = ("PT10M", "PT1H", "P1D", "P7D", "P1M", "P1Y")
 
@@ -38,8 +39,8 @@ TABLES = {
 
 BOUNDARY_MODES = ("right_closed", "left_closed")
 
-# Length of the intervals that have a fixed one; months and years are longer
-# than any samplingFrequency, so they are always aggregated.
+# Nominal lengths used to skip sampled intervals; months and years are always
+# aggregated.
 FIXED_LENGTHS = {
     "PT10M": timedelta(minutes=10),
     "PT1H": timedelta(hours=1),
@@ -66,29 +67,33 @@ def intervals_for(mode: str, sampling_step: timedelta | None) -> tuple:
     )
 
 
-# Intervals with a fixed length (months and years have not).
-FIXED_LENGTHS = {
-    "PT10M": timedelta(minutes=10),
-    "PT1H": timedelta(hours=1),
-    "P1D": timedelta(days=1),
-    "P7D": timedelta(days=7),
-}
-
 ONE_MICROSECOND = timedelta(microseconds=1)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Bucket:
     """One aggregation bucket: start and end are timezone-aware instants."""
 
     start: datetime
     end: datetime
 
+    def __eq__(self, other):
+        if not isinstance(other, Bucket):
+            return NotImplemented
+        return as_utc(self.start) == as_utc(other.start) and as_utc(
+            self.end
+        ) == as_utc(other.end)
+
+    def __hash__(self):
+        return hash((as_utc(self.start), as_utc(self.end)))
+
     def contains(self, instant: datetime, boundary_mode: str) -> bool:
         """True if the instant falls in the bucket under the given closure."""
+        instant = as_utc(instant)
+        start, end = as_utc(self.start), as_utc(self.end)
         if boundary_mode == "right_closed":
-            return self.start < instant <= self.end
-        return self.start <= instant < self.end
+            return start < instant <= end
+        return start <= instant < end
 
 
 def fixed_timezone(utc_offset_minutes: int) -> timezone:
@@ -96,6 +101,27 @@ def fixed_timezone(utc_offset_minutes: int) -> timezone:
     if not -840 <= utc_offset_minutes <= 840:
         raise ValueError("utc_offset_minutes must be between -840 and 840")
     return timezone(timedelta(minutes=utc_offset_minutes))
+
+
+def timezone_for(
+    utc_offset_minutes: int, bucket_timezone: str | None = None
+) -> timezone | ZoneInfo:
+    """Named IANA timezone when configured, otherwise the fixed offset."""
+    if bucket_timezone is None:
+        return fixed_timezone(utc_offset_minutes)
+    try:
+        return ZoneInfo(bucket_timezone)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise ValueError(
+            f"Unknown IANA timezone {bucket_timezone!r}"
+        ) from None
+
+
+def as_utc(instant: datetime) -> datetime:
+    """Normalize an aware datetime for comparisons and elapsed-time math."""
+    if instant.tzinfo is None:
+        raise ValueError("instant must be timezone-aware")
+    return instant.astimezone(timezone.utc)
 
 
 def check_arguments(interval: str, boundary_mode: str) -> None:
@@ -107,7 +133,7 @@ def check_arguments(interval: str, boundary_mode: str) -> None:
 
 
 def floor_to_interval(local: datetime, interval: str) -> datetime:
-    """Start of the bucket holding a local time (same fixed timezone)."""
+    """Start of the bucket holding a local time."""
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
     if interval == "PT10M":
         return local.replace(
@@ -126,7 +152,11 @@ def floor_to_interval(local: datetime, interval: str) -> datetime:
 
 def next_start(start: datetime, interval: str) -> datetime:
     """Start of the following bucket."""
-    if interval in FIXED_LENGTHS:
+    if interval in ("PT10M", "PT1H"):
+        return (as_utc(start) + FIXED_LENGTHS[interval]).astimezone(
+            start.tzinfo
+        )
+    if interval in ("P1D", "P7D"):
         return start + FIXED_LENGTHS[interval]
     if interval == "P1M":
         if start.month == 12:
@@ -140,6 +170,7 @@ def bucket_containing(
     interval: str,
     utc_offset_minutes: int,
     boundary_mode: str = "right_closed",
+    bucket_timezone: str | None = None,
 ) -> Bucket:
     """Bucket holding the instant.
 
@@ -149,9 +180,11 @@ def bucket_containing(
     if instant.tzinfo is None:
         raise ValueError("instant must be timezone-aware")
     check_arguments(interval, boundary_mode)
-    local = instant.astimezone(fixed_timezone(utc_offset_minutes))
+    local = instant.astimezone(
+        timezone_for(utc_offset_minutes, bucket_timezone)
+    )
     if boundary_mode == "right_closed":
-        local -= ONE_MICROSECOND
+        local = (as_utc(local) - ONE_MICROSECOND).astimezone(local.tzinfo)
     start = floor_to_interval(local, interval)
     return Bucket(start, next_start(start, interval))
 
@@ -162,15 +195,18 @@ def iter_buckets(
     interval: str,
     utc_offset_minutes: int,
     boundary_mode: str = "right_closed",
+    bucket_timezone: str | None = None,
 ):
     """Buckets, in order, holding at least one instant of [first, last]."""
-    if last < first:
+    if as_utc(last) < as_utc(first):
         raise ValueError("last must not be before first")
     bucket = bucket_containing(
-        first, interval, utc_offset_minutes, boundary_mode
+        first, interval, utc_offset_minutes, boundary_mode, bucket_timezone
     )
     while True:
         yield bucket
-        if bucket.contains(last, boundary_mode) or bucket.end > last:
+        if bucket.contains(last, boundary_mode) or as_utc(bucket.end) > as_utc(
+            last
+        ):
             return
         bucket = Bucket(bucket.end, next_start(bucket.end, interval))

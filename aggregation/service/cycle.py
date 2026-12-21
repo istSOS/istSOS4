@@ -35,7 +35,7 @@ without versioning
     systemTimeValidity does not exist: the observations with phenomenonTime
     in a window before the previous watermark are read again and their
     buckets recalculated. The window is short (lookback) at every cycle and
-    long (daily_lookback) at the first cycle of each day, in the fixed offset
+    long (daily_lookback) at the first cycle of each day, in the configured timezone
     of the configuration. Changes older than the window need a reset of the
     Datastream. Deleted observations are not detected (they do not happen).
 """
@@ -46,7 +46,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from service.buckets import INTERVALS, fixed_timezone, intervals_for
+from service.buckets import INTERVALS, intervals_for, timezone_for
 from service.calculation import CalculationSettings, calculate_bucket
 from service.planning import (
     Plan,
@@ -147,6 +147,7 @@ def plan_config(config: Configuration, sampling_step=None) -> PlanConfig:
     return PlanConfig(
         mode=config.mode,
         utc_offset_minutes=config.utc_offset_minutes,
+        bucket_timezone=config.bucket_timezone,
         boundary_mode=config.boundary_mode,
         start_time=config.start_time,
         end_time=config.end_time,
@@ -162,11 +163,11 @@ def change_window_start(
 ) -> datetime:
     """Start of the phenomenonTime window read again without versioning.
 
-    daily_lookback when the cycle crosses midnight in the fixed offset of the
+    daily_lookback when the cycle crosses midnight in the configured timezone of the
     configuration (also after a cycle that failed: the previous watermark is
     still the day before), lookback otherwise.
     """
-    zone = fixed_timezone(config.utc_offset_minutes)
+    zone = timezone_for(config.utc_offset_minutes, config.bucket_timezone)
     new_day = (
         previous_watermark.astimezone(zone).date()
         != watermark.astimezone(zone).date()

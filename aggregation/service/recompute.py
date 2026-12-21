@@ -58,7 +58,7 @@ from datetime import time as day_time
 from datetime import timedelta
 
 from service import settings
-from service.buckets import INTERVALS, fixed_timezone
+from service.buckets import INTERVALS, as_utc, next_start, timezone_for
 from service.configure import (
     add_selection_arguments,
     check_selection,
@@ -104,7 +104,10 @@ def parse_bound(text: str) -> date | datetime:
 
 
 def bound_instant(
-    value: date | datetime | None, utc_offset_minutes: int, end: bool = False
+    value: date | datetime | None,
+    utc_offset_minutes: int,
+    end: bool = False,
+    bucket_timezone: str | None = None,
 ) -> datetime | None:
     """Instant of a bound in the offset of a configuration.
 
@@ -113,17 +116,17 @@ def bound_instant(
     """
     if value is None:
         return None
-    zone = fixed_timezone(utc_offset_minutes)
+    zone = timezone_for(utc_offset_minutes, bucket_timezone)
     if isinstance(value, datetime):
         return value if value.tzinfo else value.replace(tzinfo=zone)
     midnight = datetime.combine(value, day_time(), zone)
-    return midnight + timedelta(days=1) if end else midnight
+    return next_start(midnight, "P1D") if end else midnight
 
 
 def in_period(bucket, start: datetime | None, end: datetime | None) -> bool:
     """True if the bucket overlaps [start, end)."""
-    return (start is None or bucket.end > start) and (
-        end is None or bucket.start < end
+    return (start is None or as_utc(bucket.end) > as_utc(start)) and (
+        end is None or as_utc(bucket.start) < as_utc(end)
     )
 
 
@@ -180,8 +183,17 @@ def recompute_datastream(
         reference_last=reference_last,
         first_bucket=config.start_time is None,
     )
-    start = bound_instant(period.start, config.utc_offset_minutes)
-    end = bound_instant(period.end, config.utc_offset_minutes, end=True)
+    start = bound_instant(
+        period.start,
+        config.utc_offset_minutes,
+        bucket_timezone=config.bucket_timezone,
+    )
+    end = bound_instant(
+        period.end,
+        config.utc_offset_minutes,
+        end=True,
+        bucket_timezone=config.bucket_timezone,
+    )
     plan = Plan(
         plan.until,
         {

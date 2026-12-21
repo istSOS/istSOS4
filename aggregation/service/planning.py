@@ -30,7 +30,7 @@ sampled series
       1 year: the current year once a month, plus the previous year while it
       is not final.
     "Once a day / month" is read from calculated_at of the current row, in the
-    configured fixed offset.
+    configured timezone.
 
 intervals
     a sampled series skips the intervals not longer than its
@@ -55,9 +55,10 @@ from datetime import datetime, timedelta
 from service.buckets import (
     INTERVALS,
     Bucket,
+    as_utc,
     bucket_containing,
-    fixed_timezone,
     iter_buckets,
+    timezone_for,
 )
 from service.calculation import MODES
 
@@ -71,6 +72,7 @@ class PlanConfig:
 
     mode: str = "sampled"
     utc_offset_minutes: int = 60
+    bucket_timezone: str | None = None
     boundary_mode: str = "right_closed"
     start_time: datetime | None = None
     end_time: datetime | None = None
@@ -81,7 +83,7 @@ class PlanConfig:
         """Reject an unknown mode, offset or interval."""
         if self.mode not in MODES:
             raise ValueError(f"Unknown mode {self.mode!r}")
-        fixed_timezone(self.utc_offset_minutes)
+        timezone_for(self.utc_offset_minutes, self.bucket_timezone)
         unknown = set(self.intervals) - set(INTERVALS)
         if unknown:
             raise ValueError(f"Unknown intervals {sorted(unknown)}")
@@ -98,7 +100,7 @@ class RowInfo:
     @property
     def final(self) -> bool:
         """True if the row was calculated up to the end of its bucket."""
-        return self.evaluated_until >= self.bucket_end
+        return as_utc(self.evaluated_until) >= as_utc(self.bucket_end)
 
 
 @dataclass(frozen=True)
@@ -146,12 +148,14 @@ def scheduled_candidates(config: PlanConfig, watermark: datetime) -> dict:
             interval,
             config.utc_offset_minutes,
             config.boundary_mode,
+            config.bucket_timezone,
         )
         previous = bucket_containing(
-            current.start - timedelta(microseconds=1),
+            as_utc(current.start) - timedelta(microseconds=1),
             interval,
             config.utc_offset_minutes,
             config.boundary_mode,
+            config.bucket_timezone,
         )
         candidates[interval] = (current, previous)
     return candidates
@@ -167,16 +171,20 @@ def open_scheduled_buckets(config: PlanConfig, until: datetime | None) -> dict:
     found = {}
     for interval in SCHEDULED_INTERVALS:
         bucket = bucket_containing(
-            until, interval, config.utc_offset_minutes, config.boundary_mode
+            until,
+            interval,
+            config.utc_offset_minutes,
+            config.boundary_mode,
+            config.bucket_timezone,
         )
-        if bucket.end > until:
+        if as_utc(bucket.end) > as_utc(until):
             found[interval] = bucket
     return found
 
 
 def reaches_domain(bucket: Bucket, lower: datetime) -> bool:
     """True if the bucket holds instants of the domain, i.e. it ends after its start."""
-    return bucket.end > lower
+    return as_utc(bucket.end) > as_utc(lower)
 
 
 def instant_in_domain(
@@ -185,6 +193,7 @@ def instant_in_domain(
     """True if the instant is in the domain: (lower, ...) right_closed, [lower, ...) left_closed."""
     if lower is None:
         return True
+    instant, lower = as_utc(instant), as_utc(lower)
     return (
         instant > lower
         if boundary_mode == "right_closed"
@@ -211,7 +220,7 @@ def plan_initial(
     if until is None:
         return Plan(None, {})
     lower = domain_start if domain_start is not None else config.start_time
-    if lower is None or lower >= until:
+    if lower is None or as_utc(lower) >= as_utc(until):
         return Plan(until, {interval: () for interval in config.intervals})
     buckets = {}
     for interval in config.intervals:
@@ -222,11 +231,14 @@ def plan_initial(
             interval,
             config.utc_offset_minutes,
             config.boundary_mode,
+            config.bucket_timezone,
         ):
-            if bucket.start >= until or not reaches_domain(bucket, lower):
+            if as_utc(bucket.start) >= as_utc(until) or not reaches_domain(
+                bucket, lower
+            ):
                 continue
             if config.mode == "event":
-                if bucket.start < lower and not (
+                if as_utc(bucket.start) < as_utc(lower) and not (
                     first_bucket
                     and bucket.contains(lower, config.boundary_mode)
                 ):
@@ -242,7 +254,7 @@ def scheduled_due(
     """True if the current month (year) was not calculated today (this month)."""
     if row is None:
         return True
-    zone = fixed_timezone(config.utc_offset_minutes)
+    zone = timezone_for(config.utc_offset_minutes, config.bucket_timezone)
     computed = row.calculated_at.astimezone(zone)
     now = watermark.astimezone(zone)
     if interval == "P1M":
@@ -286,20 +298,22 @@ def plan_datastream(
 
     def usable(bucket: Bucket) -> bool:
         """Bucket inside the domain that starts before until (it may end after: provisional)."""
-        return bucket.start < until and (
+        return as_utc(bucket.start) < as_utc(until) and (
             lower is None or reaches_domain(bucket, lower)
         )
 
     times = [
         t
         for t in observation_times
-        if t <= until and instant_in_domain(t, lower, closure)
+        if as_utc(t) <= as_utc(until) and instant_in_domain(t, lower, closure)
     ]
 
     def touched(interval: str) -> set:
         """Buckets of the interval holding at least one of the observations."""
         return {
-            bucket_containing(instant, interval, offset, closure)
+            bucket_containing(
+                instant, interval, offset, closure, config.bucket_timezone
+            )
             for instant in times
         }
 
@@ -313,13 +327,18 @@ def plan_datastream(
         for interval in config.intervals:
             found = touched(interval)
             frontier = frontiers.get(interval) or lower
-            if frontier is not None and frontier < until:
+            if frontier is not None and as_utc(frontier) < as_utc(until):
                 found |= {
                     bucket
                     for bucket in iter_buckets(
-                        frontier, until, interval, offset, closure
+                        frontier,
+                        until,
+                        interval,
+                        offset,
+                        closure,
+                        config.bucket_timezone,
                     )
-                    if bucket.start >= frontier
+                    if as_utc(bucket.start) >= as_utc(frontier)
                 }
             current = open_buckets.get(interval)
             if current is not None:
@@ -340,13 +359,20 @@ def plan_datastream(
             if interval not in selected:
                 continue
             selected[interval] |= touched(interval)
-            if previous_watermark < until:
+            if as_utc(previous_watermark) < as_utc(until):
                 selected[interval] |= {
                     bucket
                     for bucket in iter_buckets(
-                        previous_watermark, until, interval, offset, closure
+                        previous_watermark,
+                        until,
+                        interval,
+                        offset,
+                        closure,
+                        config.bucket_timezone,
                     )
-                    if previous_watermark < bucket.end <= until
+                    if as_utc(previous_watermark)
+                    < as_utc(bucket.end)
+                    <= as_utc(until)
                 }
         candidates = scheduled_candidates(config, watermark)
         for interval in SCHEDULED_INTERVALS:
@@ -366,7 +392,10 @@ def plan_datastream(
 
     buckets = {
         interval: tuple(
-            sorted((b for b in found if usable(b)), key=lambda b: b.start)
+            sorted(
+                (b for b in found if usable(b)),
+                key=lambda b: as_utc(b.start),
+            )
         )
         for interval, found in selected.items()
     }

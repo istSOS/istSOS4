@@ -29,6 +29,7 @@ import json
 import math
 import re
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app import AUTHORIZATION, HOSTNAME, POSTGRES_PORT_WRITE, SUBPATH, VERSION
 from app.db.asyncpg_db import get_pool, get_pool_w
@@ -61,6 +62,7 @@ COLUMNS = {
     "maxConsecutiveMissing": "max_consecutive_missing",
     "boundaryMode": "boundary_mode",
     "label": "label",
+    "bucketTimezone": "bucket_timezone",
     "utcOffsetMinutes": "utc_offset_minutes",
     "startTime": "start_time",
     "endTime": "end_time",
@@ -77,6 +79,7 @@ DEFAULTS = {
     "maxConsecutiveMissing": None,
     "boundaryMode": "right_closed",
     "label": "right",
+    "bucketTimezone": None,
     "utcOffsetMinutes": 60,
     "startTime": None,
     "endTime": None,
@@ -183,6 +186,23 @@ def parse_datetime(value, name):
     return parsed.astimezone(UTC)
 
 
+def parse_bucket_timezone(value):
+    """Optional IANA timezone name; None keeps the fixed UTC offset."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise BadRequest(
+            "'bucketTimezone' must be a valid IANA timezone name."
+        )
+    try:
+        ZoneInfo(value)
+    except (ValueError, ZoneInfoNotFoundError):
+        raise BadRequest(
+            "'bucketTimezone' must be a valid IANA timezone name."
+        ) from None
+    return value
+
+
 def parse_sampling_frequency(value):
     """samplingFrequency of a Datastream as a positive fixed duration, or None if not valid."""
     if not isinstance(value, str):
@@ -277,6 +297,7 @@ def validate_create_payload(payload):
     values["utcOffsetMinutes"] = parse_integer(
         values["utcOffsetMinutes"], "utcOffsetMinutes", -840, 840
     )
+    values["bucketTimezone"] = parse_bucket_timezone(values["bucketTimezone"])
 
     if values["forceQuality"] is not None:
         values["forceQuality"] = parse_integer(

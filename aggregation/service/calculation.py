@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 from enum import Enum
 
 from service import quality as q
-from service.buckets import BOUNDARY_MODES, Bucket
+from service.buckets import BOUNDARY_MODES, Bucket, as_utc
 
 MODES = ("sampled", "event")
 
@@ -188,6 +188,7 @@ def in_domain(
     instant: datetime, domain_start: datetime, boundary_mode: str
 ) -> bool:
     """True if the instant is in the domain: (start, ...) right_closed, [start, ...) left_closed."""
+    instant, domain_start = as_utc(instant), as_utc(domain_start)
     if boundary_mode == "right_closed":
         return instant > domain_start
     return instant >= domain_start
@@ -204,24 +205,26 @@ def slot_range(
     settings: CalculationSettings,
     domain_start,
 ):
-    """First and last index k of the expected slots bucket.start + k * step.
+    """First and last elapsed-time slot indexes for a sampled bucket.
 
     Slots follow the bucket closure, stop at ``until`` and, when the domain
     starts inside the bucket, start after (right_closed) or at (left_closed)
     the domain start.
     """
     step = settings.sampling_step
+    bucket_start = as_utc(bucket.start)
+    until = as_utc(until)
     if settings.boundary_mode == "right_closed":
         first = 1
-        last = (until - bucket.start) // step
+        last = (until - bucket_start) // step
     else:
         first = 0
-        if until == bucket.end:
-            last = ceil_div(bucket.end - bucket.start, step) - 1
+        if until == as_utc(bucket.end):
+            last = ceil_div(as_utc(bucket.end) - bucket_start, step) - 1
         else:
-            last = (until - bucket.start) // step
-    if domain_start is not None and domain_start > bucket.start:
-        offset = domain_start - bucket.start
+            last = (until - bucket_start) // step
+    if domain_start is not None and as_utc(domain_start) > bucket_start:
+        offset = as_utc(domain_start) - bucket_start
         if settings.boundary_mode == "right_closed":
             first = max(first, offset // step + 1)
         else:
@@ -254,16 +257,16 @@ def calculate_bucket(
     ignored. With right_closed the domain is (domain_start, ...): start_time
     00:00 makes (00:00, 00:10] the first 10-minute bucket.
     """
-    if until <= bucket.start:
+    if as_utc(until) <= as_utc(bucket.start):
         raise ValueError("until must be after the bucket start")
-    evaluated_until = min(until, bucket.end)
+    evaluated_until = min((until, bucket.end), key=as_utc)
 
     def in_scope(observation):
         """True if the observation belongs to the bucket, the evaluated part and the domain."""
         instant = observation.phenomenon_time
         return (
             bucket.contains(instant, settings.boundary_mode)
-            and instant <= evaluated_until
+            and as_utc(instant) <= as_utc(evaluated_until)
             and (
                 domain_start is None
                 or in_domain(instant, domain_start, settings.boundary_mode)
@@ -294,7 +297,9 @@ def calculate_bucket(
         coverage = len(accepted) / expected if expected else None
         step = settings.sampling_step
         covered = {
-            round((item[0].phenomenon_time - bucket.start) / step)
+            round(
+                (as_utc(item[0].phenomenon_time) - as_utc(bucket.start)) / step
+            )
             for item in accepted
         }
         max_gap = longest_gap(first, last, covered) if expected else 0

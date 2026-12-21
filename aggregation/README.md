@@ -149,8 +149,10 @@ automatic check over the accepted observations, and `00` for human review.
 `force_quality` replaces it.
 
 Bucket bounds follow `boundary_mode` (`right_closed` = `(start, end]`, the
-default) and the fixed `utc_offset_minutes` (`buckets.py`). The domain starts at
-`start_time` or, if it is not set, at the first observation.
+default) and the optional IANA `bucket_timezone`; when it is unset, the fixed
+`utc_offset_minutes` is used. IANA calendar-day buckets follow local midnight,
+and expected sample counts use their actual elapsed duration across DST. The
+domain starts at `start_time` or, if it is not set, at the first observation.
 
 ### Reading from the API (`source.py`)
 
