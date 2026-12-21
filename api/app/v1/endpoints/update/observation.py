@@ -21,9 +21,9 @@ from app.utils.utils import validate_payload_keys
 from app.v1.endpoints.error_response import error_response
 from app.v1.endpoints.exceptions import BadRequest
 from app.v1.endpoints.functions import (
+    recompute_datastream_time_ranges,
     set_role,
     update_datastream_observedArea,
-    update_datastream_time_ranges,
 )
 from fastapi import APIRouter, Depends, Header, Query, Request, status
 from fastapi.responses import Response
@@ -172,14 +172,7 @@ async def post_update_observation(
     datastream_id = updated["datastream_id"] if updated else None
 
     if updated and OBSERVATION_TIME_COLUMNS & payload.keys():
-        await update_datastream_time_ranges(
-            connection,
-            datastream_id,
-            updated["phenomenonTimeStart"],
-            updated["phenomenonTimeEnd"],
-            updated["resultTime"],
-            updated["resultTime"],
-        )
+        await recompute_datastream_time_ranges(connection, datastream_id)
 
     if payload.get("featuresofinterest_id") and datastream_id is not None:
         await update_datastream_observedArea(connection, datastream_id)

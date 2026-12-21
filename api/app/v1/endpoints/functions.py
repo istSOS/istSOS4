@@ -198,3 +198,43 @@ async def update_datastream_time_ranges(
         result_time_start,
         result_time_end,
     )
+
+
+async def recompute_datastream_time_ranges(conn, datastream_id):
+    """Recompute a Datastream's time ranges from its current Observations."""
+    query = """
+        WITH observation_time_ranges AS (
+            SELECT
+                MIN("phenomenonTimeStart") AS phenomenon_time_start,
+                MAX("phenomenonTimeEnd") AS phenomenon_time_end,
+                MIN("resultTime") AS result_time_start,
+                MAX("resultTime") AS result_time_end,
+                COUNT("resultTime") AS result_time_count
+            FROM sensorthings."Observation"
+            WHERE datastream_id = $1::bigint
+        )
+        UPDATE sensorthings."Datastream" AS datastream
+        SET "phenomenonTime" =
+                CASE
+                    WHEN observation_time_ranges.phenomenon_time_start IS NULL
+                        THEN NULL
+                    ELSE tstzrange(
+                        observation_time_ranges.phenomenon_time_start,
+                        observation_time_ranges.phenomenon_time_end,
+                        '[]'
+                    )
+                END,
+            "resultTime" =
+                CASE
+                    WHEN observation_time_ranges.result_time_count = 0
+                        THEN NULL
+                    ELSE tstzrange(
+                        observation_time_ranges.result_time_start,
+                        observation_time_ranges.result_time_end,
+                        '[]'
+                    )
+                END
+        FROM observation_time_ranges
+        WHERE datastream.id = $1::bigint;
+    """
+    await conn.execute(query, datastream_id)
