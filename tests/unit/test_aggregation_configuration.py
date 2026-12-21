@@ -33,6 +33,7 @@ def test_defaults_match_the_schema():
         "maxConsecutiveMissing": None,
         "boundaryMode": "right_closed",
         "label": "right",
+        "bucketTimezone": None,
         "utcOffsetMinutes": 60,
         "startTime": None,
         "endTime": None,
@@ -150,6 +151,18 @@ def test_max_consecutive_missing(value):
 def test_utc_offset(value):
     with pytest.raises(BadRequest):
         create(utcOffsetMinutes=value)
+
+
+def test_bucket_timezone_accepts_an_iana_zone():
+    assert create(bucketTimezone="Europe/Zurich")["bucketTimezone"] == (
+        "Europe/Zurich"
+    )
+
+
+@pytest.mark.parametrize("value", ["", "Not/A_Zone", 1, True])
+def test_bucket_timezone_rejects_invalid_values(value):
+    with pytest.raises(BadRequest, match="valid IANA timezone"):
+        create(bucketTimezone=value)
 
 
 @pytest.mark.parametrize("value", [-1, 1.5, True, "3", 2**63])

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from service import quality as q
-from service.buckets import Bucket, bucket_containing
+from service.buckets import Bucket, as_utc, bucket_containing
 from service.calculation import (
     CalculationSettings,
     Observation,
@@ -138,6 +138,38 @@ def test_max_consecutive_missing():
 
 def test_sampled_bucket_without_observations_has_no_row():
     assert calculate_bucket(HOUR, [], sampled(), until=at(12)) is None
+
+
+@pytest.mark.parametrize(
+    "start, hours",
+    [
+        (datetime(2027, 3, 27, 23, tzinfo=timezone.utc), 23),
+        (datetime(2027, 10, 30, 22, tzinfo=timezone.utc), 25),
+    ],
+)
+def test_daily_expected_count_uses_actual_dst_day_length(start, hours):
+    bucket = bucket_containing(
+        start + timedelta(hours=12),
+        "P1D",
+        60,
+        bucket_timezone="Europe/Zurich",
+    )
+    until = as_utc(bucket.end)
+    observations = [
+        Observation(start + timedelta(hours=step), 1.0, GOOD)
+        for step in range(1, hours + 1)
+    ]
+
+    result = calculate_bucket(
+        bucket,
+        observations,
+        sampled(sampling_step=timedelta(hours=1)),
+        until,
+    )
+
+    assert result.expected_count == hours
+    assert result.count_accepted == hours
+    assert result.coverage == 1
 
 
 def test_only_missing_observations_give_a_null_row():

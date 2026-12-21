@@ -239,6 +239,7 @@ def test_every_property_round_trips(client):
         maxConsecutiveMissing=0,
         boundaryMode="left_closed",
         label="left",
+        bucketTimezone="Europe/Zurich",
         utcOffsetMinutes=-300,
         startTime="2026-01-01T00:00:00+01:00",
         endTime="2027-01-01T00:00:00Z",
@@ -255,10 +256,12 @@ def test_every_property_round_trips(client):
     assert (
         document["boundaryMode"],
         document["label"],
+        document["bucketTimezone"],
         document["utcOffsetMinutes"],
     ) == (
         "left_closed",
         "left",
+        "Europe/Zurich",
         -300,
     )
     assert document["startTime"] == "2025-12-31T23:00:00+00:00"
@@ -484,6 +487,22 @@ def insert_hourly(store, datastream, start_hour, values=None, open_until=None):
     )
 
 
+def insert_daily(store, datastream, start, end, expected_count):
+    """One valid daily result row with a given expected sample count."""
+    run(
+        store,
+        """INSERT INTO aggregation.observations_1day
+            (datastream_id, bucket_start, bucket_end, evaluated_until, count_total,
+             count_numeric, count_accepted, count_value, sum_value, min_value, max_value,
+             avg_value, expected_count, coverage, max_gap, result_quality, constraint_count)
+        VALUES ($1, $2, $3, $3, 1, 1, 1, 1, 1, 1, 1, 1, $4, 1, 0, 3, 0)""",
+        datastream,
+        start,
+        end,
+        expected_count,
+    )
+
+
 def aggregates(client, datastream, **params):
     """GET /Datastreams(datastream)/Aggregates with the given query parameters."""
     return client.get(f"/Datastreams({datastream})/Aggregates", params=params)
@@ -519,6 +538,43 @@ def test_aggregates_label_right_offset_and_minus_999(client, store):
     )
     assert first["open"] is False and items[2]["parameters"]["open"] is True
     assert items[0]["resultTime"].endswith("+01:00")
+
+
+def test_aggregates_use_iana_timezone_for_dst_day_bounds(client, store):
+    post(client, bucketTimezone="Europe/Zurich")
+    insert_daily(
+        store,
+        1,
+        datetime(2027, 3, 27, 23, tzinfo=UTC),
+        datetime(2027, 3, 28, 22, tzinfo=UTC),
+        23,
+    )
+    insert_daily(
+        store,
+        1,
+        datetime(2027, 10, 30, 22, tzinfo=UTC),
+        datetime(2027, 10, 31, 23, tzinfo=UTC),
+        25,
+    )
+
+    response = aggregates(client, 1, **{"$func": "sum", "$interval": "P1D"})
+    assert response.status_code == 200, response.text
+    items = response.json()["value"]
+    assert [item["phenomenonTime"] for item in items] == [
+        "2027-03-29T00:00:00+02:00",
+        "2027-11-01T00:00:00+01:00",
+    ]
+    assert [
+        (
+            item["parameters"]["bucketStart"],
+            item["parameters"]["bucketEnd"],
+            item["parameters"]["expectedCount"],
+        )
+        for item in items
+    ] == [
+        ("2027-03-28T00:00:00+01:00", "2027-03-29T00:00:00+02:00", 23),
+        ("2027-10-31T00:00:00+02:00", "2027-11-01T00:00:00+01:00", 25),
+    ]
 
 
 def test_aggregates_count_is_the_values_used(client, store):

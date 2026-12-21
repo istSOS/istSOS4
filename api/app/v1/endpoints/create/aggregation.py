@@ -37,6 +37,7 @@ SAMPLED_EXAMPLE = {
     "datastreamId": 7,
     "minInputQuality": 2,
     "minCoverage": 0.8,
+    "bucketTimezone": "Europe/Zurich",
 }
 EVENT_EXAMPLE = {
     "datastreamId": 17,
@@ -54,7 +55,8 @@ EVENT_EXAMPLE = {
         "Required: datastreamId, minInputQuality (0-3). mode='sampled' (default) needs a "
         "samplingFrequency in the Datastream properties; mode='event' needs "
         "referenceDatastreamId. Configurations cannot be edited (only 'enabled'): "
-        "delete and create again to change one."
+        "delete and create again to change one. Optional bucketTimezone accepts an "
+        "IANA timezone and takes precedence over utcOffsetMinutes."
     ),
 )
 async def create_aggregation_configuration(

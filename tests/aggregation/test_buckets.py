@@ -4,6 +4,7 @@ import pytest
 from service.buckets import (
     INTERVALS,
     Bucket,
+    as_utc,
     bucket_containing,
     intervals_for,
     iter_buckets,
@@ -54,6 +55,42 @@ def test_offset_changes_the_day():
     instant = utc(2026, 11, 25, 23, 30)
     assert bucket_containing(instant, "P1D", 0).start == utc(2026, 11, 25)
     assert bucket_containing(instant, "P1D", 60).start == local(2026, 11, 26)
+
+
+@pytest.mark.parametrize(
+    "day_start, hours",
+    [
+        (utc(2027, 3, 27, 23), 23),
+        (utc(2027, 10, 30, 22), 25),
+    ],
+)
+def test_iana_timezone_days_follow_dst(day_start, hours):
+    bucket = bucket_containing(
+        day_start + timedelta(hours=12),
+        "P1D",
+        60,
+        bucket_timezone="Europe/Zurich",
+    )
+    assert as_utc(bucket.start) == day_start
+    assert as_utc(bucket.end) == day_start + timedelta(hours=hours)
+
+
+def test_iana_timezone_keeps_repeated_fall_hour_buckets_distinct():
+    first = bucket_containing(
+        utc(2027, 10, 31, 0, 30),
+        "PT1H",
+        60,
+        bucket_timezone="Europe/Zurich",
+    )
+    second = bucket_containing(
+        utc(2027, 10, 31, 1, 30),
+        "PT1H",
+        60,
+        bucket_timezone="Europe/Zurich",
+    )
+    assert first != second
+    assert len({first, second}) == 2
+    assert as_utc(second.start) - as_utc(first.start) == timedelta(hours=1)
 
 
 def test_offset_not_multiple_of_an_hour_shifts_hours():

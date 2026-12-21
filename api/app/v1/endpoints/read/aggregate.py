@@ -313,11 +313,30 @@ def offset_text(offset_minutes):
     return f"{sign}{hours:02d}:{minutes:02d}"
 
 
-def time_sql(column, offset_minutes):
-    """SQL text of an instant in the configuration offset, like datetime.isoformat().
+def time_sql(column, offset_minutes, bucket_timezone_parameter=None):
+    """SQL text of an instant in the configured timezone, like datetime.isoformat().
 
     2026-11-30T11:00:00+01:00; microseconds (.123456) only when not zero.
     """
+    if bucket_timezone_parameter is not None:
+        local = f"({column} AT TIME ZONE {bucket_timezone_parameter})"
+        offset_seconds = (
+            f"floor(extract(epoch FROM ({local} - "
+            f"({column} AT TIME ZONE 'UTC'))))::integer"
+        )
+        suffix = (
+            f"(CASE WHEN {offset_seconds} < 0 THEN '-' ELSE '+' END"
+            f" || lpad((abs({offset_seconds}) / 3600)::text, 2, '0')"
+            f" || ':' || lpad(((abs({offset_seconds}) % 3600) / 60)::text, 2, '0')"
+            f" || CASE WHEN abs({offset_seconds}) % 60 = 0 THEN ''"
+            f" ELSE ':' || lpad((abs({offset_seconds}) % 60)::text, 2, '0') END)"
+        )
+        return (
+            f"to_char({local}, 'YYYY-MM-DD\"T\"HH24:MI:SS')"
+            f" || CASE WHEN extract(microseconds FROM {local})::bigint % 1000000 = 0"
+            f" THEN '' ELSE to_char({local}, '.US') END"
+            f" || {suffix}"
+        )
     local = f"(({column} AT TIME ZONE 'UTC') + make_interval(mins => {int(offset_minutes)}))"
     return (
         f"to_char({local}, 'YYYY-MM-DD\"T\"HH24:MI:SS')"
@@ -351,16 +370,23 @@ def result_sql(function):
     return clean_sql(result_expression(function))
 
 
-def item_sql(select, function, label, offset_minutes, link_parameter):
+def item_sql(
+    select,
+    function,
+    label,
+    offset_minutes,
+    link_parameter,
+    bucket_timezone_parameter=None,
+):
     """json_build_object of one bucket shaped like an Observation, with only the $select fields.
 
     Keys come from OUTPUT (validated by parse_request), in the $select order.
     """
     parameters = (
         "json_build_object("
-        f"'bucketStart', {time_sql('bucket_start', offset_minutes)}, "
-        f"'bucketEnd', {time_sql('bucket_end', offset_minutes)}, "
-        f"'evaluatedUntil', {time_sql('evaluated_until', offset_minutes)}, "
+        f"'bucketStart', {time_sql('bucket_start', offset_minutes, bucket_timezone_parameter)}, "
+        f"'bucketEnd', {time_sql('bucket_end', offset_minutes, bucket_timezone_parameter)}, "
+        f"'evaluatedUntil', {time_sql('evaluated_until', offset_minutes, bucket_timezone_parameter)}, "
         # The bucket is still being filled: values can change in later runs.
         "'open', evaluated_until < bucket_end, "
         "'countTotal', count_total, "
@@ -371,8 +397,12 @@ def item_sql(select, function, label, offset_minutes, link_parameter):
         "'maxGap', max_gap)"
     )
     fields = {
-        "phenomenonTime": time_sql(LABEL_COLUMNS[label], offset_minutes),
-        "resultTime": time_sql("calculated_at", offset_minutes),
+        "phenomenonTime": time_sql(
+            LABEL_COLUMNS[label], offset_minutes, bucket_timezone_parameter
+        ),
+        "resultTime": time_sql(
+            "calculated_at", offset_minutes, bucket_timezone_parameter
+        ),
         "result": result_sql(function),
         "resultQuality": "result_quality",
         "parameters": parameters,
@@ -439,8 +469,9 @@ def check_interval(datastream_id, configuration, interval):
         "$func (sum, avg, min, max, count) and $interval (PT10M, PT1H, P1D, P7D, "
         "P1M, P1Y). count is the number of values used by the other statistics. "
         "phenomenonTime is the bucket end (label right, default) or start (label "
-        "left); parameters has both bounds and the counters. Times use the UTC "
-        "offset of the configuration. Supports $filter (phenomenonTime, resultTime, "
+        "left); parameters has both bounds and the counters. Times use "
+        "bucketTimezone when configured, otherwise utcOffsetMinutes. Supports "
+        "$filter (phenomenonTime, resultTime, "
         "result, resultQuality), $orderby, $top, $skip, $count, $select. A bucket "
         "that does not meet the constraints is -999.9 (an event bucket without events "
         "is 0); parameters.open marks buckets still being filled. A sampled "
@@ -465,7 +496,7 @@ async def get_datastream_aggregates(
         # The configuration is reserved to the administrator: read before switching role.
         await ensure_configuration_available(connection)
         configuration = await connection.fetchrow(
-            "SELECT c.label, c.utc_offset_minutes, c.mode, d.properties "
+            "SELECT c.label, c.utc_offset_minutes, c.bucket_timezone, c.mode, d.properties "
             "FROM aggregation.datastream_configuration c "
             'LEFT JOIN sensorthings."Datastream" d ON d.id = c.datastream_id '
             "WHERE c.datastream_id=$1;",
@@ -488,6 +519,7 @@ async def get_datastream_aggregates(
         check_interval(datastream_id, configuration, query["interval"])
         label = configuration["label"]
         offset_minutes = configuration["utc_offset_minutes"]
+        bucket_timezone = configuration["bucket_timezone"]
         if label != "right":
             query = parse_request(request.query_params, label)
         where = "datastream_id = $1" + (
@@ -495,12 +527,20 @@ async def get_datastream_aggregates(
         )
         params = [datastream_id, *query["filter_params"]]
         table = f"aggregation.{query['table']}"
+        timezone_parameter = None
+        if bucket_timezone is not None and any(
+            field in query["select"]
+            for field in ("phenomenonTime", "resultTime", "parameters")
+        ):
+            params.append(bucket_timezone)
+            timezone_parameter = f"${len(params)}"
         item = item_sql(
             query["select"],
             query["function"],
             label,
             offset_minutes,
             f"${len(params) + 1}",
+            timezone_parameter,
         )
         # The link is a query parameter only when $select asks for it.
         link = (

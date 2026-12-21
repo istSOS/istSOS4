@@ -75,6 +75,7 @@ class Configuration:
     end_time: datetime | None
     missing_values: tuple[float, ...]
     initialized: bool
+    bucket_timezone: str | None = None
 
     @classmethod
     def from_row(cls, row: dict) -> "Configuration":

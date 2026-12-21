@@ -14,6 +14,10 @@ docker exec -i istsos4-database psql -U postgres -d istsos < database/istsos_agg
 
 The script runs in one transaction: on any error nothing is created.
 
+On an existing database, run `database/migrate_aggregation_bucket_timezone.sql`
+once before deploying the updated API and worker. Existing configurations retain
+their fixed-offset behavior because the new column is NULL.
+
 The script contains:
 
 1. the `datastream_configuration` table (settings per Datastream);
@@ -69,9 +73,11 @@ the Datastream from the start.
   `left_closed` = `[start, end)`.
 - **`label`** (default `right`): instant returned by the API as `phenomenonTime`,
   bucket end (`right`) or start (`left`).
+- **`bucket_timezone`** (optional): IANA timezone name (for example
+  `Europe/Zurich`) used to align bucket boundaries and format returned times.
+  Daily expected counts reflect the actual elapsed bucket duration across DST.
 - **`utc_offset_minutes`** (default 60, from -840 to 840): fixed offset (no daylight
-  saving) used to align days, weeks (Monday), months and years, and to format the
-  times returned by the API.
+  saving) used when `bucket_timezone` is NULL; it preserves existing behavior.
 - **`start_time`**, **`end_time`**: optional limits of the aggregated period. NULL
   `start_time` = first observation of the Datastream; NULL `end_time` = no limit.
 - **`missing_values`** (default `{-999.9}`): sentinel values treated as missing data;
@@ -154,8 +160,8 @@ does what the API does not:
 - `list`: watermark, configurations and number of result rows per interval;
 - `remove --datastream-id N [--with-results]`: deletes the configuration and,
   optionally, its results. Use `--with-results` before creating the configuration
-  again after a change of `utc_offset_minutes` or `boundary_mode`, which moves every
-  bucket;
+  again after a change of `bucket_timezone`, `utc_offset_minutes` or
+  `boundary_mode`, which moves every bucket;
 - `reset --datastream-id N ... | --datastreams NAME,... [--watermark]`: deletes the
   results of the Datastreams and sets `initialized = false` (the next cycle
   recalculates them); with `--watermark` also clears the watermark.
