@@ -125,6 +125,9 @@ def test_interval_phenomenon_time_uses_its_start():
         datetime(2026, 11, 25, 11, tzinfo=CET),
     )
     assert result[0].phenomenon_time == datetime(2026, 11, 25, 10, tzinfo=CET)
+    assert result[0].phenomenon_time_end == datetime(
+        2026, 11, 25, 10, 10, tzinfo=CET
+    )
 
 
 def test_changed_observations_filter_on_system_time():

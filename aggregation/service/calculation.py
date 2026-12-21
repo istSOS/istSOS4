@@ -52,6 +52,16 @@ class Observation:
     phenomenon_time: datetime
     result: object
     result_quality: object = None
+    phenomenon_time_end: datetime | None = None
+
+    def bucket_time(self, boundary_mode: str) -> datetime:
+        """Instant used to assign this observation to a bucket."""
+        if (
+            boundary_mode == "right_closed"
+            and self.phenomenon_time_end is not None
+        ):
+            return self.phenomenon_time_end
+        return self.phenomenon_time
 
 
 @dataclass(frozen=True)
@@ -260,7 +270,7 @@ def calculate_bucket(
 
     def in_scope(observation):
         """True if the observation belongs to the bucket, the evaluated part and the domain."""
-        instant = observation.phenomenon_time
+        instant = observation.bucket_time(settings.boundary_mode)
         return (
             bucket.contains(instant, settings.boundary_mode)
             and instant <= evaluated_until
@@ -294,7 +304,13 @@ def calculate_bucket(
         coverage = len(accepted) / expected if expected else None
         step = settings.sampling_step
         covered = {
-            round((item[0].phenomenon_time - bucket.start) / step)
+            round(
+                (
+                    item[0].bucket_time(settings.boundary_mode)
+                    - bucket.start
+                )
+                / step
+            )
             for item in accepted
         }
         max_gap = longest_gap(first, last, covered) if expected else 0

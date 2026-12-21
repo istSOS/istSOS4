@@ -65,6 +65,11 @@ def instant_of(phenomenon_time) -> datetime:
     return getattr(phenomenon_time, "start", phenomenon_time)
 
 
+def interval_end_of(phenomenon_time) -> datetime | None:
+    """The end of an interval phenomenonTime, or None for an instant."""
+    return getattr(phenomenon_time, "end", None)
+
+
 def constraints_list(value) -> list:
     """properties.constraints as a list (it may be stored as a JSON string)."""
     if value is None:
@@ -153,6 +158,7 @@ class Source:
                         instant_of(item.phenomenon_time),
                         item.result,
                         item.result_quality,
+                        interval_end_of(item.phenomenon_time),
                     )
                 )
                 added += 1

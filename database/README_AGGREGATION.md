@@ -66,7 +66,8 @@ the Datastream from the start.
 - **`max_consecutive_missing`** (`sampled` only, `>= 0`): longest gap allowed, in
   sampling steps; NULL disables the check.
 - **`boundary_mode`** (default `right_closed`): `right_closed` = `(start, end]`,
-  `left_closed` = `[start, end)`.
+  `left_closed` = `[start, end)`. For interval observations, `right_closed`
+  assigns by interval end, while `left_closed` assigns by interval start.
 - **`label`** (default `right`): instant returned by the API as `phenomenonTime`,
   bucket end (`right`) or start (`left`).
 - **`utc_offset_minutes`** (default 60, from -840 to 840): fixed offset (no daylight
