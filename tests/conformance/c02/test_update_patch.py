@@ -180,6 +180,65 @@ def test_patch_observation(client, unique_name, cleanup):
 
 
 @pytest.mark.c02
+def test_patch_observation_recomputes_datastream_time_ranges(
+    client, unique_name, cleanup
+):
+    """PATCHing an edge Observation must shrink both Datastream time ranges."""
+    tag = unique_name("patch-obs-time-ranges")
+    tree = create_datastream_tree(client, unique_name, cleanup)
+
+    observations = []
+    for hour in (10, 12):
+        time = f"2026-01-01T{hour:02d}:00:00Z"
+        payload = sample_data.minimal_observation(
+            tag, tree["ds_id"], phenomenon_time=time
+        )
+        payload["resultTime"] = time
+        response = client.create("Observations", payload)
+        assert response.status_code == 201
+        observation_url = client.location_of(response)
+        cleanup(observation_url)
+        observations.append(observation_url)
+        observation_id = id_from_self_link(observation_url)
+        foi_response = client.get(
+            f"{client.base_url}/Observations({format_id(observation_id)})"
+            "/FeatureOfInterest"
+        )
+        if foi_response.status_code == 200:
+            foi_id = entity_id(foi_response.json())
+            cleanup(
+                f"{client.base_url}/FeaturesOfInterest({format_id(foi_id)})"
+            )
+
+    patch_response = client.patch(
+        observations[0],
+        json={
+            "phenomenonTime": "2026-01-01T11:00:00Z",
+            "resultTime": "2026-01-01T11:00:00Z",
+        },
+    )
+    assert patch_response.status_code in (200, 204), (
+        f"PATCH should return 200 or 204, got {patch_response.status_code}"
+    )
+
+    datastream = client.nav(
+        tree["ds_url"], params={"$select": "phenomenonTime,resultTime"}
+    )
+    expected = (
+        datetime.fromisoformat("2026-01-01T11:00:00+00:00"),
+        datetime.fromisoformat("2026-01-01T12:00:00+00:00"),
+    )
+    for property_name in ("phenomenonTime", "resultTime"):
+        actual = tuple(
+            datetime.fromisoformat(bound)
+            for bound in datastream[property_name].split("/")
+        )
+        assert actual == expected, (
+            f"{property_name} should be recomputed to {expected}, got {actual}"
+        )
+
+
+@pytest.mark.c02
 def test_patch_feature_of_interest(client, unique_name, cleanup):
     """req/create-update-delete/update-entity — PATCH FeatureOfInterest.
 
