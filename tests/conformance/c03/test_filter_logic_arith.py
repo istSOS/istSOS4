@@ -104,6 +104,21 @@ def test_le(client, seed):
     )
 
 
+@pytest.mark.parametrize(
+    "pred, py_pred",
+    [
+        ("result in (4, 6)", lambda r: r in (4, 6)),
+        ("result in (4)", lambda r: r == 4),
+        ("result in (4, 99)", lambda r: r == 4),
+        ("not (result in (4, 6))", lambda r: r not in (4, 6)),
+    ],
+)
+def test_result_in(client, seed, pred, py_pred):
+    """in (OData 4.01) on result works like result eq a or result eq b,
+    the same way it already works on other properties such as @iot.id."""
+    assert filtered_results(client, seed, pred) == expect(seed, py_pred)
+
+
 def test_eq_string_property(client, seed):
     """req/request-data/built-in-filter-operations -- eq on a string property (scoped by id)."""
     doc = fetch(
