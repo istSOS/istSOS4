@@ -494,6 +494,23 @@ class FilterVisitor(visitor.NodeVisitor):
         if (
             isinstance(node.left, ast.Identifier)
             and node.left.name == "result"
+            and isinstance(node.comparator, ast.In)
+        ):
+            # result in (a, b) is result eq a or result eq b, so each value
+            # is matched against the result column of its own type
+            return or_(
+                *[
+                    condition
+                    for value in right
+                    for condition in FilterVisitor.handle_observation_result(
+                        self.root_model, operator.eq, value, left=True
+                    )
+                ]
+            )
+
+        if (
+            isinstance(node.left, ast.Identifier)
+            and node.left.name == "result"
         ):
             left = FilterVisitor.handle_observation_result(
                 self.root_model, op, right, left=True
