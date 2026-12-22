@@ -87,6 +87,8 @@ async def get_datastreams_from_foi(connection, feature_of_interest_id):
 async def update_datastream_observedArea(conn, datastream_id, feature_id=None):
     async with conn.transaction():
         if feature_id is None:
+            # The last inserted feature may have lost its only observation.
+            # Invalidate the insert shortcut in the same update as the area.
             if ST_AGGREGATE == "CONVEX_HULL":
                 query = """
                     WITH distinct_features AS (
@@ -99,7 +101,8 @@ async def update_datastream_observedArea(conn, datastream_id, feature_id=None):
                         FROM distinct_features
                     )
                     UPDATE sensorthings."Datastream"
-                    SET "observedArea" = (SELECT agg_geom FROM aggregated_geometry)
+                    SET "observedArea" = (SELECT agg_geom FROM aggregated_geometry),
+                        last_foi_id = NULL
                     WHERE id = $1;
                 """
             else:
@@ -114,7 +117,8 @@ async def update_datastream_observedArea(conn, datastream_id, feature_id=None):
                         FROM distinct_features
                     )
                     UPDATE sensorthings."Datastream"
-                    SET "observedArea" = (SELECT agg_geom FROM aggregated_geometry)
+                    SET "observedArea" = (SELECT agg_geom FROM aggregated_geometry),
+                        last_foi_id = NULL
                     WHERE id = $1;
                 """
             await conn.execute(query, datastream_id)
