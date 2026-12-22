@@ -222,6 +222,21 @@ def test_mod(client, seed):
     )
 
 
+@pytest.mark.parametrize(
+    "pred, py_pred",
+    [
+        ("-result lt -4", lambda r: -r < -4),
+        ("-result eq -5", lambda r: r == 5),
+        ("-result add 10 eq 6", lambda r: -r + 10 == 6),
+        ("round(-result) eq -3", lambda r: round(-r) == -3),
+    ],
+)
+def test_negative_result(client, seed, pred, py_pred):
+    """Unary minus on result negates the numeric result, like add/sub
+    already use it."""
+    assert filtered_results(client, seed, pred) == expect(seed, py_pred)
+
+
 # ===========================================================================
 # Math functions  (round floor ceiling -- Table 23 built-in-query-functions).
 # Seed results are integers, so these are the identity (mirrors FROST).
