@@ -126,8 +126,8 @@ def _cleanup(client, st: SubTree) -> None:
         _safe(f"FeaturesOfInterest({format_id(fid)})")
 
 
-@pytest.fixture
-def subtree(client, unique_name):
+@pytest.fixture(name="subtree")
+def fixture_subtree(client, unique_name):
     """Factory: call subtree() to get a fresh isolated SubTree.  Every subtree
     created during the test is cleaned up on teardown."""
     created: list[SubTree] = []
@@ -372,6 +372,34 @@ def test_maintenance_recompute_phenomenontime_and_observedarea(
     # ... AFTER is the tight cluster only and no longer reaches them.
     assert 9.0 <= aminx and amaxx <= 11.0, after_bbox
     assert 44.0 <= aminy and amaxy <= 46.0, after_bbox
+
+
+@pytest.mark.parametrize("filtered", [False, True], ids=["single", "filtered"])
+def test_observed_area_after_reinsert(client, subtree, filtered):
+    """Reusing a feature after deleting its last reading must expand the area."""
+    st = subtree()
+    first = _post_foi(client, st, 10, 45)
+    second = _post_foi(client, st, 12, 47)
+    _post_obs(client, st.ds_id, 1, "2020-01-01T00:00:00Z", first)
+    obs_id = _post_obs(client, st.ds_id, 2, "2020-01-02T00:00:00Z", second)
+
+    def bounds():
+        doc = client.by_id(
+            "Datastreams", st.ds_id, params={"$select": "observedArea"}
+        )
+        return _bbox(doc["observedArea"])
+
+    assert bounds() == (10, 45, 12, 47)
+    if filtered:
+        response = _filtered_delete(client, st.ds_id, "result eq 2")
+    else:
+        response = client.delete(f"Observations({format_id(obs_id)})")
+    assert response.status_code == 200, response.text
+    assert bounds() == (10, 45, 10, 45)
+
+    _post_obs(client, st.ds_id, 3, "2020-01-03T00:00:00Z", second)
+    assert _obs_results(client, st.ds_id) == [1, 3]
+    assert bounds() == (10, 45, 12, 47)
 
 
 # ===========================================================================
