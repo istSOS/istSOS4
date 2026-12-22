@@ -401,6 +401,13 @@ class FilterVisitor(visitor.NodeVisitor):
     def visit_UnaryOp(self, node: ast.UnaryOp) -> ClauseElement:
         operand = self.visit(node.operand)
         op = self.visit(node.op)
+        if (
+            isinstance(node.op, ast.USub)
+            and isinstance(node.operand, ast.Identifier)
+            and node.operand.name == "result"
+        ):
+            # result is jsonb, so negate its number column, as add/sub do
+            operand = getattr(globals()[self.root_model], "result_number")
         return op(operand)
 
     def visit_Compare(self, node: ast.Compare) -> BinaryExpression:
