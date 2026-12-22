@@ -151,6 +151,42 @@ def test_time_function(client, seed):
     ) == all_results(seed)
 
 
+@pytest.mark.parametrize(
+    "path, pred",
+    [
+        ("Datastreams", "year(phenomenonTime) eq 2015"),
+        ("Datastreams", "month(resultTime) eq 3"),
+        ("Datastreams", "date(phenomenonTime) eq date(phenomenonTime)"),
+        ("Observations", "hour(validTime) eq 12"),
+        ("Things", "year(Datastreams/phenomenonTime) eq 2015"),
+    ],
+)
+def test_datetime_function_on_time_interval_returns_400(
+    client, seed, path, pred
+):
+    """A datetime function on a time interval (Datastream phenomenonTime
+    and resultTime, Observation validTime) is a client error: 400 with an
+    error body, not 500."""
+    r = client.get(path, params={"$filter": pred})
+    assert r.status_code == 400, f"{pred} -> {r.status_code}: {r.text[:300]}"
+    assert "lower() or upper()" in r.json()["message"]
+
+
+def test_datetime_function_on_interval_bound(client, seed):
+    """year(lower(phenomenonTime)) on a Datastream still works."""
+    doc = fetch(
+        client,
+        "Datastreams",
+        {
+            "$filter": f"Thing/@iot.id eq {format_id(seed.thing_id)} and "
+            "year(lower(phenomenonTime)) eq 2015"
+        },
+    )
+    assert sorted(d["@iot.id"] for d in values(doc)) == sorted(
+        seed.datastream_ids
+    )
+
+
 # ===========================================================================
 # Reference-time functions  (now / mindatetime / maxdatetime)
 # ===========================================================================
