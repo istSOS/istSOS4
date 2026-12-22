@@ -22,10 +22,18 @@ from app import (
     POSTGRES_HOST,
     POSTGRES_PORT,
 )
+from sqlalchemy.engine import URL
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.orm import declarative_base
 
-dsn = f"postgresql+asyncpg://{ISTSOS_ADMIN}:{ISTSOS_ADMIN_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
+dsn = URL.create(
+    "postgresql+asyncpg",
+    username=ISTSOS_ADMIN,
+    password=ISTSOS_ADMIN_PASSWORD,
+    host=POSTGRES_HOST,
+    port=int(POSTGRES_PORT),
+    database=POSTGRES_DB,
+)
 
 engine = create_async_engine(
     dsn,

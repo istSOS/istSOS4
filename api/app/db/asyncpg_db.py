@@ -31,10 +31,12 @@ pgpoolw: asyncpg.Pool | None = None
 async def get_pool():
     global pgpool
     if not pgpool:
-        dsn = f"postgresql://{ISTSOS_ADMIN}:{ISTSOS_ADMIN_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{POSTGRES_DB}"
-
         pgpool = await asyncpg.create_pool(
-            dsn=dsn,
+            host=POSTGRES_HOST,
+            port=int(POSTGRES_PORT),
+            database=POSTGRES_DB,
+            user=ISTSOS_ADMIN,
+            password=ISTSOS_ADMIN_PASSWORD,
             min_size=PG_POOL_SIZE,
             max_size=PG_POOL_SIZE,
             timeout=PG_POOL_TIMEOUT,
@@ -54,10 +56,12 @@ async def get_pool_w():
         )
 
     if not pgpoolw:
-        dsn = f"postgresql://{ISTSOS_ADMIN}:{ISTSOS_ADMIN_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT_WRITE}/{POSTGRES_DB}"
-
         pgpoolw = await asyncpg.create_pool(
-            dsn=dsn,
+            host=POSTGRES_HOST,
+            port=int(POSTGRES_PORT_WRITE),
+            database=POSTGRES_DB,
+            user=ISTSOS_ADMIN,
+            password=ISTSOS_ADMIN_PASSWORD,
             min_size=PG_POOL_SIZE,
             max_size=PG_POOL_SIZE,
             timeout=PG_POOL_TIMEOUT,
