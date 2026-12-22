@@ -523,7 +523,43 @@ class FilterVisitor(visitor.NodeVisitor):
         except AttributeError:
             raise ex.UnsupportedFunctionException(node.func.name)
 
+        if (
+            len(node.func.namespace) == 0
+            and node.func.name.lower() in self.DATETIME_FUNCTIONS
+        ):
+            self.reject_time_interval_arguments(node)
+
         return handler(*node.args)
+
+    # Functions on a single datetime; a time interval (tstzrange) like
+    # Datastream phenomenonTime has no single year, hour, date, ...
+    DATETIME_FUNCTIONS = {
+        "year",
+        "month",
+        "day",
+        "hour",
+        "minute",
+        "second",
+        "fractionalseconds",
+        "totaloffsetminutes",
+        "date",
+        "time",
+    }
+
+    def reject_time_interval_arguments(self, node: ast.Call) -> None:
+        # visiting an argument can add joins, so keep the list as it was
+        joins = list(self.join_relationships)
+        try:
+            for arg in node.args:
+                column = self.visit(arg)
+                if isinstance(getattr(column, "type", None), TSTZRANGE):
+                    raise ex.ArgumentTypeException(
+                        node.func.name,
+                        "datetime (use lower() or upper() on a time interval)",
+                        getattr(column, "name", None),
+                    )
+        finally:
+            self.join_relationships[:] = joins
 
     ####################################################################################
     # Date/time range functions
