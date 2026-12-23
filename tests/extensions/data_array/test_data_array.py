@@ -271,6 +271,53 @@ def test_data_array_collection_path(client, seed):
     assert {x["id"] for x in rows} == set(seed.ds1.observation_ids)
 
 
+def read_data_array_pages(client, path, params):
+    """Follow @iot.nextLink from `path`; return the Observation ids per page."""
+    pages = []
+    url = client.url(path, params={"$resultFormat": "dataArray", **params})
+    while url:
+        r = client.get(url)
+        assert r.status_code == 200, f"{url} -> {r.status_code}: {r.text}"
+        body = r.json()
+        pages.append([i for g in body["value"] for i in column(g, "id")])
+        url = body.get("@iot.nextLink")
+        assert len(pages) <= 10, "@iot.nextLink does not end"
+    return pages
+
+
+def test_data_array_paging_nav_path(client, seed):
+    """req/data-array/data-array -- $top limits the rows and @iot.nextLink
+    leads to the remaining ones, without a link on the last page."""
+    pages = read_data_array_pages(
+        client,
+        f"Datastreams({format_id(seed.ds1.id)})/Observations",
+        {"$top": 1},
+    )
+    assert pages == [[i] for i in sorted(seed.ds1.observation_ids)]
+
+
+@pytest.mark.parametrize(
+    "top, sizes", [(1, [1, 1, 1, 1]), (2, [2, 2]), (3, [3, 1]), (4, [4])]
+)
+def test_data_array_paging_collection_path(client, seed, top, sizes):
+    """req/data-array/data-array -- the same on /Observations, where $top
+    counts the rows of all the Datastream groups together."""
+    ds1, ds2 = format_id(seed.ds1.id), format_id(seed.ds2.id)
+    pages = read_data_array_pages(
+        client,
+        "Observations",
+        {
+            "$filter": f"Datastream/id eq {ds1} or Datastream/id eq {ds2}",
+            "$top": top,
+        },
+    )
+    assert [len(p) for p in pages] == sizes
+    ids = [i for p in pages for i in p]
+    assert sorted(ids) == sorted(
+        seed.ds1.observation_ids + seed.ds2.observation_ids
+    )
+
+
 # ===========================================================================
 # 6. CREATE -- POST /CreateObservations (Data Array create)
 #    req/data-array/data-array

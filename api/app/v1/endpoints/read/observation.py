@@ -77,6 +77,7 @@ async def get_observations(
         as_of_value = data.get("as_of_value")
         from_to_value = data.get("from_to_value")
         single_result = data.get("single_result")
+        data_array = data.get("data_array", False)
 
         result = asyncpg_stream_results(
             main_entity,
@@ -90,6 +91,7 @@ async def get_observations(
             single_result,
             full_path,
             current_user,
+            data_array=data_array,
         )
 
         return await stream_or_error(result)
