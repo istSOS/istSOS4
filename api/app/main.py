@@ -17,7 +17,14 @@ import logging
 from contextlib import asynccontextmanager
 
 import asyncpg
-from app import HOSTNAME, POSTGRES_PORT_WRITE, SUBPATH, VERSION
+from app import (
+    HOSTNAME,
+    NETWORK,
+    POSTGRES_PORT_WRITE,
+    SUBPATH,
+    VERSION,
+    VERSIONING,
+)
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.settings import serverSettings, tables
 from app.v1 import api
@@ -75,7 +82,12 @@ app = FastAPI(
 
 def __handle_root():
     value = []
-    for table in tables:
+    root_tables = [*tables]
+    if VERSIONING:
+        root_tables.append("Commits")
+    if NETWORK:
+        root_tables.append("Networks")
+    for table in root_tables:
         value.append(
             {
                 "name": table,
