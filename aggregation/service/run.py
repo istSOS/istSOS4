@@ -68,8 +68,10 @@ def print_datastream(ds: DatastreamReport, show: int, kind: str = "") -> None:
         f"\ndatastream {ds.datastream_id}: {kind}, until {until}, {ds.seconds:.1f} s"
     )
     for interval, planned in ds.planned.items():
+        deleted = ds.deleted.get(interval, 0)
+        removal = f", stale rows removed: {deleted}" if deleted else ""
         print(
-            f"  {interval:>5}: {planned} buckets planned, {ds.written[interval]} rows"
+            f"  {interval:>5}: {planned} buckets planned, {ds.written[interval]} rows{removal}"
         )
         results = ds.results.get(interval, [])
         sample = results[:show] + (
