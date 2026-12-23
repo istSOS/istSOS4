@@ -11,7 +11,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from service.buckets import Bucket
 from service.calculation import BucketResult
+from service.recompute import Period, recompute_datastream
 from service.store import Store
+from test_cycle import config, sampled_source
 
 DSN = os.environ.get("AGGREGATION_SERVICE_TEST_DSN")
 pytestmark = pytest.mark.skipif(
@@ -153,6 +155,46 @@ def test_frontiers(store, datastream_id):
 
 def test_empty_upsert(store, datastream_id):
     assert store.upsert_results(datastream_id, "P1D", []) == 0
+
+
+def test_delete_stale_results_respects_bounds_and_kept_starts(store, datastream_id):
+    buckets = [Bucket(at(hour), at(hour + 1)) for hour in (10, 11, 12)]
+    store.upsert_results(datastream_id, "PT1H", [result(b) for b in buckets])
+    assert store.delete_stale_results(
+        datastream_id, "PT1H", at(10), at(12), [at(11)]
+    ) == 1
+    keys = [("PT1H", b.start) for b in buckets]
+    assert set(store.row_info(datastream_id, keys)) == set(keys[1:])
+    assert store.delete_stale_results(
+        datastream_id, "PT1H", at(11), at(12), []
+    ) == 1
+    assert set(store.row_info(datastream_id, keys)) == {keys[2]}
+
+
+def test_recompute_removes_stale_and_rewrites_live_bucket(store, datastream_id):
+    source = sampled_source(datastream_id)
+    source.data[datastream_id] = [
+        (obs, system_time)
+        for obs, system_time in source.data[datastream_id]
+        if obs.phenomenon_time > at(11)
+    ]
+    buckets = [Bucket(at(hour), at(hour + 1)) for hour in (10, 11)]
+    store.upsert_results(datastream_id, "PT1H", [result(b) for b in buckets])
+    report = recompute_datastream(
+        store,
+        source,
+        config(datastream_id, initialized=True),
+        at(12, 5),
+        Period(at(10), at(12), ("PT1H",)),
+        False,
+    )
+    assert report.deleted == {"PT1H": 1}
+    rows = store.query_rows(
+        "SELECT bucket_start, sum_value FROM aggregation.observations_1hour "
+        "WHERE datastream_id = %s AND bucket_start >= %s AND bucket_start < %s",
+        (datastream_id, at(10), at(12)),
+    )
+    assert rows == [{"bucket_start": at(11), "sum_value": 57.0}]
 
 
 def test_cycle_lock_is_exclusive_between_connections():

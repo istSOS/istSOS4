@@ -291,6 +291,29 @@ class Store:
                 deleted[interval] = cursor.rowcount
         return deleted
 
+    def delete_stale_results(
+        self, datastream_id: int, interval: str, start, end, keep
+    ) -> int:
+        """Delete overlapping rows except the bucket starts recomputed in this transaction."""
+        conditions = [
+            sql.SQL("r.datastream_id = %s"),
+            sql.SQL("r.bucket_start < %s"),
+            sql.SQL(
+                "NOT EXISTS (SELECT 1 FROM unnest(%s::timestamptz[]) AS kept(bucket_start) "
+                "WHERE kept.bucket_start = r.bucket_start)"
+            ),
+        ]
+        params = [datastream_id, end, list(keep)]
+        if start is not None:
+            conditions.append(sql.SQL("r.bucket_end > %s"))
+            params.append(start)
+        query = sql.SQL("DELETE FROM {} AS r WHERE {}").format(
+            result_table(interval), sql.SQL(" AND ").join(conditions)
+        )
+        with self.connection.cursor() as cursor:
+            cursor.execute(query, params)
+            return cursor.rowcount
+
     def delete_configuration(self, datastream_id: int) -> bool:
         """Delete the configuration of a Datastream; False if there was none."""
         rows = self.query_rows(

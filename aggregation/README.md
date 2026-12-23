@@ -251,6 +251,10 @@ months and years after a historical QC:
   Datastream; an interval it skips (not longer than the samplingFrequency) is
   an error for that Datastream.
 - A Datastream not yet initialized is skipped: the next cycle calculates it.
+- For sampled series, recomputation removes existing rows for selected buckets
+  that no longer contain observations, including when all observations have
+  been deleted. The report counts removed rows; `--test-only` does not predict
+  deletions. Automatic cycles do not detect deletions.
 - Each Datastream takes the cycle lock, waiting while a cycle is running, and
   is committed on its own, so the service keeps running between two of them.
   `--test-only` writes nothing and takes no lock.

@@ -196,6 +196,21 @@ def recompute_datastream(
         source, datastream_id, plan, calculation, domain_start
     )
     record_results(store, report, plan, computed, test_only)
+    if not test_only and config.mode == "sampled" and plan.until is not None:
+        lower = max(
+            (bound for bound in (start, config.start_time) if bound is not None),
+            default=None,
+        )
+        upper = min(end, plan.until) if end is not None else plan.until
+        if lower is None or lower < upper:
+            for interval in planner.intervals:
+                report.deleted[interval] = store.delete_stale_results(
+                    datastream_id,
+                    interval,
+                    lower,
+                    upper,
+                    [result.bucket_start for result in computed[interval]],
+                )
     report.seconds = time.monotonic() - started
     return report
 
@@ -271,11 +286,12 @@ def log_report(report: DatastreamReport) -> None:
         )
     else:
         logger.info(
-            "datastream %d: recomputed until %s, planned %s, rows %s, %.1f s",
+            "datastream %d: recomputed until %s, planned %s, rows %s, deleted %s, %.1f s",
             report.datastream_id,
             report.until.isoformat() if report.until else None,
             report.planned,
             report.written,
+            report.deleted,
             report.seconds,
         )
 

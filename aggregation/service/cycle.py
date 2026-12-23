@@ -100,6 +100,7 @@ class DatastreamReport:
     results: dict = field(
         default_factory=dict
     )  # interval -> results, test_only only
+    deleted: dict = field(default_factory=dict)  # interval -> stale rows removed
     error: str | None = None
     skipped: str | None = None  # why nothing was done (recompute)
     seconds: float = 0.0
