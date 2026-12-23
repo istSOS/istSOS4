@@ -13,8 +13,36 @@
 # limitations under the License.
 
 import os
+import re
+from urllib.parse import urlsplit
+
+
+def parse_internal_origin(value):
+    if not value:
+        return None
+    message = "INTERNAL_HOSTNAME must be an absolute HTTP(S) origin"
+    try:
+        origin = urlsplit(value)
+        port = origin.port
+    except ValueError as error:
+        raise ValueError(message) from error
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    authority = rf"(?:{label}(?:\.{label})*\.?|\[[0-9A-Fa-f:.]+\])(?::[0-9]+)?"
+    if (
+        origin.scheme not in {"http", "https"}
+        or not re.fullmatch(authority, origin.netloc)
+        or port == 0
+        or origin.path not in {"", "/"}
+        or any(character.isspace() or ord(character) < 32 for character in value)
+        or "?" in value
+        or "#" in value
+    ):
+        raise ValueError(message)
+    return origin._replace(path="")
+
 
 HOSTNAME = os.getenv("HOSTNAME", "http://localhost:8018")
+INTERNAL_ORIGIN = parse_internal_origin(os.getenv("INTERNAL_HOSTNAME"))
 SUBPATH = os.getenv("SUBPATH", "/istsos4")
 VERSION = os.getenv("VERSION", "/v1.1")
 DEBUG = int(os.getenv("DEBUG", "0"), 0)

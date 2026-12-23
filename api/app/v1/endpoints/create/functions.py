@@ -24,6 +24,7 @@ from app.utils.utils import (
     handle_result_field,
     validate_epsg,
 )
+from app.virtual_datastreams.configuration import validate_write
 from app.v1.endpoints.exceptions import BadRequest, Forbidden
 from app.v1.endpoints.functions import (
     get_observation_type,
@@ -332,6 +333,7 @@ async def insert_datastream_entity(
 
             return (iot_id, build_self_link("Datastream", iot_id))
 
+        await validate_write(connection, payload)
         await handle_associations(
             payload,
             "Thing",
@@ -473,6 +475,7 @@ async def insert_observation_entity(
         )
 
         check_missing_properties(payload, ["Datastream"])
+        observation_type = await get_observation_type(connection, payload["datastream_id"])
 
         if features_of_interest_id is not None:
             select_query = """
@@ -529,10 +532,7 @@ async def insert_observation_entity(
 
         check_missing_properties(payload, ["Datastream", "FeaturesOfInterest"])
         handle_datetime_fields(payload)
-        handle_result_field(
-            payload,
-            await get_observation_type(connection, payload["datastream_id"]),
-        )
+        handle_result_field(payload, observation_type)
 
         if payload.get("phenomenonTimeStart") is None:
             current_time = datetime.now()

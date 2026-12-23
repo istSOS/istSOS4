@@ -100,6 +100,8 @@ async def handle_foreign_key(request: Request, exc: Exception):
 
 
 async def handle_integrity_violation(request: Request, exc: Exception):
+    if getattr(exc, "constraint_name", None) == "observation_physical_datastream":
+        return error_response(status.HTTP_400_BAD_REQUEST, "Virtual observations are read-only.")
     return error_response(
         status.HTTP_400_BAD_REQUEST,
         "Invalid entity: a required value is missing or not allowed.",

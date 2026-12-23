@@ -17,6 +17,7 @@ import re
 
 from app import ST_AGGREGATE
 from app.utils.utils import pg_quote_ident
+from app.v1.endpoints.exceptions import BadRequest
 
 _PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -64,14 +65,19 @@ async def insert_commit(connection, payload, action):
 
 
 async def get_observation_type(connection, datastream_id):
-    return await connection.fetchval(
+    row = await connection.fetchrow(
         """
-            SELECT "observationType"
+            SELECT "observationType",
+                   jsonb_typeof(properties) = 'object' AND properties ? 'virtual' AS virtual
             FROM sensorthings."Datastream"
             WHERE id = $1::bigint;
         """,
         datastream_id,
     )
+    if row is not None:
+        if row["virtual"]:
+            raise BadRequest("Virtual observations are read-only.")
+        return row["observationType"]
 
 
 async def get_datastreams_from_foi(connection, feature_of_interest_id):

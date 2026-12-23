@@ -81,9 +81,9 @@ class Template:
 
 def last_template(client, datastream_id: int) -> Template:
     """Value, resultQuality and phenomenonTime of the last observation of a Datastream."""
-    for item in client.iter_list(
+    for item in client.iter(
         ApiObservation,
-        filter=f"Datastream/@iot.id eq {datastream_id}",
+        parent=f"Datastreams({datastream_id})",
         select="phenomenonTime,result,resultQuality",
         orderby="phenomenonTime desc",
         top=1,

@@ -34,6 +34,7 @@ nav:
       - Utilizing the SensorThings API:
           - Register Entities: tutorial/sta_entity.ipynb
           - Register Observations: tutorial/sta_observation.ipynb
+          - Virtual Datastreams: tutorial/virtual-datastreams.md
       - Leveraging the TravelTime Extension for Reproducibility and Data Lineage: tutorial/traveltime.ipynb
       - Utilizing Python for Data Curation and Quality: tutorial/quality.ipynb
       - Applying Advanced Filtering Techniques for Data Retrieval: tutorial/filtering.ipynb

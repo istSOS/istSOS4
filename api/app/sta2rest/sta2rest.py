@@ -377,6 +377,12 @@ class STA2REST:
         return entity + "_id"
 
     @staticmethod
+    def parse_query_options(query):
+        if query:
+            return Parser(Lexer(query).tokenize()).parse()
+        return QueryNode(None, None, None, None, None, None, None, None, None, None, False)
+
+    @staticmethod
     def convert_query(full_path: str) -> str:
         """
         Converts a STA query to a PostgREST query.
@@ -393,8 +399,7 @@ class STA2REST:
         query = None
         single_result = False
         if "?" in full_path:
-            # Split the query from the path
-            path, query = full_path.split("?")
+            path, query = full_path.split("?", 1)
 
         # Parse the uri
         uri = STA2REST.parse_uri(path)
@@ -403,14 +408,7 @@ class STA2REST:
             raise Exception("Error parsing uri")
 
         # Check if we have a query
-        query_ast = QueryNode(
-            None, None, None, None, None, None, None, None, None, None, False
-        )
-        if query:
-            lexer = Lexer(query)
-            tokens = lexer.tokenize()
-            parser = Parser(tokens)
-            query_ast = parser.parse()
+        query_ast = STA2REST.parse_query_options(query)
 
         main_entity, main_entity_id = uri["entity"]
         entities = uri["entities"]

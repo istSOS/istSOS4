@@ -51,6 +51,7 @@ def config(datastream_id, **overrides):
 
 
 class FakeSource:
+
     def __init__(self):
         self.data = {}  # ds -> list of (Observation, system_time)
         self.info = {}
@@ -62,7 +63,7 @@ class FakeSource:
     def datastream_info(self, ds):
         return self.info[ds]
 
-    def observations(self, ds, first, last):
+    def observations(self, ds, first, last, *, virtual=False):
         self.reads += 1
         return [
             o
@@ -77,7 +78,7 @@ class FakeSource:
         times = [o.phenomenon_time for o, system_time in self.data.get(ds, [])]
         return min(times) if times else None
 
-    def last_observation_time(self, ds, until=None):
+    def last_observation_time(self, ds, until=None, *, virtual=False):
         times = [
             o.phenomenon_time
             for o, system_time in self.data.get(ds, [])
@@ -100,6 +101,7 @@ class FakeStore:
         self.commits = 0
         self.locked_elsewhere = False
         self.lock_calls = []
+        self.definitions = {}
 
     def try_lock(self):
         self.lock_calls.append("lock")
@@ -116,6 +118,9 @@ class FakeStore:
 
     def enabled_configurations(self):
         return [c for c in self.configs.values() if c.enabled]
+
+    def virtual_definition(self, ds, *, lock=False):
+        return self.definitions.get(ds)
 
     def row_info(self, ds, keys):
         found = {}

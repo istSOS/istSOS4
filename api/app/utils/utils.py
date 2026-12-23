@@ -17,7 +17,7 @@ import math
 import re
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
-from app import EPSG, HOSTNAME, SUBPATH, TOP_VALUE, VERSION
+from app import EPSG, HOSTNAME, INTERNAL_ORIGIN, SUBPATH, TOP_VALUE, VERSION
 from app.v1.endpoints.exceptions import BadRequest
 from asyncpg.types import Range
 from dateutil import parser
@@ -336,8 +336,16 @@ def build_self_link(entity_name, entity_id):
     return f"{HOSTNAME}{SUBPATH}{VERSION}/{url_name}({entity_id})"
 
 
-def build_nextLink(full_path, count_links):
-    nextLink = f"{HOSTNAME}{full_path}"
+def pagination_origin(request):
+    if INTERNAL_ORIGIN is not None and request.scope["scheme"] == INTERNAL_ORIGIN.scheme:
+        hosts = request.headers.getlist("host")
+        if len(hosts) == 1 and hosts[0].lower() == INTERNAL_ORIGIN.netloc.lower():
+            return INTERNAL_ORIGIN.geturl()
+    return HOSTNAME
+
+
+def build_nextLink(full_path, count_links, *, origin=HOSTNAME):
+    nextLink = f"{origin}{full_path}"
     new_top_value = TOP_VALUE
 
     # Handle $top

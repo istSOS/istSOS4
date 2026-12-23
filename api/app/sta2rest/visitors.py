@@ -24,11 +24,12 @@ from app import (
     VERSION,
     VERSIONING,
 )
-from app.db.redis_db import redis
+from app.db.redis_db import QUERY_CACHE_PREFIX, redis
 from app.db.sqlalchemy_db import engine
 from app.models import *
 from app.sta2rest import sta2rest
 from app.utils.utils import build_expand
+from app.virtual_datastreams.metadata import effective_metadata
 from geoalchemy2 import Geometry
 from sqlalchemy import (
     asc,
@@ -42,7 +43,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql.base import TIMESTAMP
-from sqlalchemy.dialects.postgresql.json import JSONB
+from sqlalchemy.dialects.postgresql.json import JSON, JSONB
 from sqlalchemy.dialects.postgresql.ranges import TSTZRANGE
 from sqlalchemy.orm.attributes import InstrumentedAttribute
 from sqlalchemy.sql.expression import cast
@@ -53,6 +54,8 @@ from .filter_visitor import FilterVisitor, resolve_field
 from .odata_query.grammar import ODataLexer, ODataParser
 from .sta_parser.ast import *
 from .sta_parser.visitor import Visitor
+
+VIRTUAL_EXPANSION_MARKER = "@iot.virtualExpansionUnsupported"
 
 
 class NodeVisitor(Visitor):
@@ -84,6 +87,7 @@ class NodeVisitor(Visitor):
         self.value = value
         self.single_result = single_result
         self.entities = entities
+        self.virtual_expansion_guard = False
 
     """
     This class provides a visitor to convert a STA query to a SQLAlchemy query.
@@ -249,6 +253,11 @@ class NodeVisitor(Visitor):
                 expand_identifier.identifier
             )
             sub_entity = globals()[expand_identifier.identifier]
+            if (
+                parent and parent.replace("TravelTime", "") == "Datastream"
+                and expand_identifier.identifier.replace("TravelTime", "") == "Observation"
+            ):
+                self.virtual_expansion_guard = True
             sub_query = None
             show_id = False
 
@@ -866,20 +875,12 @@ class NodeVisitor(Visitor):
         if is_count:
             if COUNT_MODE in {"LIMIT_ESTIMATE", "ESTIMATE_LIMIT"}:
                 estimate_query_str = str(
-                    query_estimate_count.compile(
-                        dialect=engine.dialect,
-                        compile_kwargs={"literal_binds": True},
-                    )
+                    get_query_compiled(query_estimate_count)
                 )
                 limited_count_query_str = str(
-                    select(func.count())
-                    .select_from(
+                    get_query_compiled(select(func.count()).select_from(
                         query_estimate_count.limit(COUNT_ESTIMATE_THRESHOLD)
-                    )
-                    .compile(
-                        dialect=engine.dialect,
-                        compile_kwargs={"literal_binds": True},
-                    )
+                    ))
                 )
                 if COUNT_MODE == "LIMIT_ESTIMATE":
                     count_queries.append(limited_count_query_str)
@@ -890,10 +891,7 @@ class NodeVisitor(Visitor):
             else:
                 count_queries.append(
                     str(
-                        query_count.compile(
-                            dialect=engine.dialect,
-                            compile_kwargs={"literal_binds": True},
-                        )
+                        get_query_compiled(query_count)
                     )
                 )
 
@@ -1013,12 +1011,7 @@ class NodeVisitor(Visitor):
                 main_query.c.json.op("->>")(text(f"'{value}'")).label("json")
             ).select_from(main_query)
 
-        main_query_str = str(
-            main_query.compile(
-                dialect=engine.dialect,
-                compile_kwargs={"literal_binds": True},
-            )
-        )
+        main_query_str = str(get_query_compiled(main_query))
 
         main_query = {
             "main_entity": self.main_entity,
@@ -1030,10 +1023,11 @@ class NodeVisitor(Visitor):
             "from_to_value": from_to_value,
             "single_result": self.single_result,
             "value": self.value,
+            "virtual_expansion_guard": self.virtual_expansion_guard,
         }
 
         if REDIS:
-            redis.set(self.full_path, json.dumps(main_query))
+            redis.set(QUERY_CACHE_PREFIX + self.full_path, json.dumps(main_query))
 
         return main_query
 
@@ -1129,7 +1123,7 @@ def get_orderby_attr(attrs, orders):
 
 
 def get_query_compiled(query):
-    return query.compile(
+    return effective_metadata(query).compile(
         dialect=engine.dialect,
         compile_kwargs={"literal_binds": True},
     )
@@ -1176,7 +1170,7 @@ def expand_function(
     orderby_node,
     expand_node,
 ):
-    return func.sensorthings.expand(
+    expansion = func.sensorthings.expand(
         str(compiled_query),
         ("{}".format(sub_query[1].name) if sub_query[1] is not None else "id"),
         (
@@ -1211,7 +1205,18 @@ def expand_function(
         orderby_node,
         expand_node,
         sub_query[9],
-    ).label(label_name)
+    )
+    if sub_query[2].replace("TravelTime", "") == "Datastream" and sub_query[5].replace("TravelTime", "") == "Observation":
+        parent = globals()[sub_query[2]]
+        properties = cast(parent.properties, JSONB)
+        expansion = case(
+            (
+                (func.jsonb_typeof(properties) == "object") & properties.has_key("virtual"),
+                func.json_build_object(label_name, VIRTUAL_EXPANSION_MARKER),
+            ),
+            else_=cast(expansion, JSON),
+        )
+    return expansion.label(label_name)
 
 
 def expand_many2many_function(

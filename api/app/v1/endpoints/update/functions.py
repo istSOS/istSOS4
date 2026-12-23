@@ -21,6 +21,7 @@ from app.utils.utils import (
     handle_result_field,
     validate_epsg,
 )
+from app.virtual_datastreams.configuration import require_physical, validate_write
 from app.v1.endpoints.exceptions import BadRequest, Forbidden
 from app.v1.endpoints.functions import get_observation_type, insert_commit
 
@@ -359,6 +360,10 @@ async def update_observed_property_entity(
 
 
 async def update_datastream_entity(connection, datastream_id, payload):
+    if "properties" in payload or "Observations" in payload or any(
+        key in payload for key in ("phenomenonTime", "resultTime", "observedArea")
+    ):
+        await validate_write(connection, payload, stream_id=datastream_id)
     handle_datetime_fields(payload, datastream=True)
 
     handle_associations(
@@ -433,11 +438,11 @@ async def update_observation_entity(
 
     handle_associations(payload, ["Datastream", "FeatureOfInterest"])
 
+    if "datastream_id" in payload:
+        await require_physical(connection, payload["datastream_id"])
     if "result" in payload:
         if "datastream_id" in payload:
-            observation_type = await get_observation_type(
-                connection, payload["datastream_id"]
-            )
+            observation_type = await get_observation_type(connection, payload["datastream_id"])
         elif observation_type is None:
             found = await get_observation_datastream_type(
                 connection, observation_id, phenomenon_time

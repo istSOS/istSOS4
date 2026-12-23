@@ -106,6 +106,28 @@ To remove all images and volumes:
 docker compose down -v --rmi all
 ```
 
+## Internal pagination URLs
+
+With an API build that supports `INTERNAL_HOSTNAME`, set the optional variable
+in the Compose `.env` file when Docker clients use a different origin from
+public clients. For example, a worker at `http://api:5000/istsos4/v1.1` uses
+`INTERNAL_HOSTNAME=http://api:5000`. The API accepts an absolute `http` or
+`https` origin with a hostname and optional port. Credentials, path prefixes,
+query strings and fragments are invalid. An unset or empty value keeps the
+public `HOSTNAME` on every continuation.
+
+Public ingress should validate the requested host and pass a canonical public
+`Host` to the API. Keep direct backend access on the private network if callers
+outside it should never see internal URLs. With TLS termination, restrict
+Uvicorn's `--forwarded-allow-ips` to the actual proxy addresses or networks if
+forwarded scheme information is used. Keep the public and internal API prefixes
+consistent with their routes and ASGI `root_path`. Any shared HTTP response
+cache must keep the public and internal responses separate.
+
+The setting applies to top-level continuation links. Nested `$expand`
+continuations, entity links, navigation links and discovery URLs use the
+configured public URL.
+
 ## Use Sensor Things APIs
 
 Access the SensorThings API with the interactive docs at: <http://localhost:8018/istsos4/v1.1/docs>

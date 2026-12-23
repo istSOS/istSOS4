@@ -15,6 +15,7 @@
 import redis
 
 redis = redis.Redis(host="redis")
+QUERY_CACHE_PREFIX = "sta:2:"
 
 
 def remove_cache(path):
