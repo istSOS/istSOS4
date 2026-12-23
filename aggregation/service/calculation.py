@@ -33,6 +33,7 @@ from service import quality as q
 from service.buckets import BOUNDARY_MODES, Bucket
 
 MODES = ("sampled", "event")
+NO_DATA_VALUE = -999.9
 
 
 class Status(Enum):
@@ -64,7 +65,7 @@ class CalculationSettings:
     force_quality: int | None = None
     min_coverage: float | None = None
     max_consecutive_missing: int | None = None
-    missing_values: tuple[float, ...] = (-999.9,)
+    missing_values: tuple[float, ...] = (NO_DATA_VALUE,)
     boundary_mode: str = "right_closed"
     sampling_step: timedelta | None = (
         None  # from samplingFrequency, sampled only

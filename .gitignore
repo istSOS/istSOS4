@@ -13,10 +13,14 @@ __pycache__/
 utils/**/*.yaml
 !utils/**/*.example.yaml
 
+# Local design notes
+/docs/design/
+
 # Generated output
 docs/mkdocs/site/
 database/schemaspy/
 dummy_data/benchmark-results/
+/experiments/
 logs/
 *.log
 log.txt

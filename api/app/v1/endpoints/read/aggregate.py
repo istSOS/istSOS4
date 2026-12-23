@@ -34,7 +34,7 @@ from app import ANONYMOUS_VIEWER, AUTHORIZATION, TOP_VALUE
 from app.db.asyncpg_db import get_pool
 from app.sta2rest.odata_query import ast
 from app.sta2rest.odata_query.grammar import ODataLexer, ODataParser
-from app.utils.utils import build_nextLink
+from app.utils.utils import build_nextLink, pagination_origin
 from app.v1.endpoints.aggregation_functions import (
     MAX_ID,
     base_url,
@@ -530,7 +530,9 @@ async def get_datastream_aggregates(
         full_path = request.url.path + (
             f"?{request.url.query}" if request.url.query else ""
         )
-        next_link = build_nextLink(full_path, query["top"] + 1)
+        next_link = build_nextLink(
+            full_path, query["top"] + 1, origin=pagination_origin(request)
+        )
         if next_link:
             parts.append(f'"@iot.nextLink":{json.dumps(next_link)}')
     return Response(

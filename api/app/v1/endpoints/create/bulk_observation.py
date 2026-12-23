@@ -23,6 +23,7 @@ from app.utils.utils import (
     get_result_type_and_column,
     safe_parse_datetime,
 )
+from app.virtual_datastreams.configuration import require_physical
 from app.v1.endpoints.delete.filtered_delete_observation import (
     delete_observations_by_ids,
 )
@@ -137,6 +138,7 @@ async def bulk_observations(
                         "This method does not support 'featureOfInterest' in components. It will support in future."
                     )
 
+                await require_physical(conn, datastream_id)
                 foi_id = await get_foi_id(
                     datastream_id, conn, commit_id=commit_id
                 )

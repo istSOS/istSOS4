@@ -154,14 +154,18 @@ default) and the fixed `utc_offset_minutes` (`buckets.py`). The domain starts at
 
 ### Reading from the API (`source.py`)
 
-- Observations in a period: filter on `Datastream/@iot.id` and `phenomenonTime`.
-- Changed observations: filter on `lower(systemTimeValidity)` in
+The worker pins `istsos4-client==0.5.0` from PyPI and uses
+`Client.iter(Observation, parent="Datastreams(id)", ...)` for physical and virtual
+observations, including virtual event references. The client handles login,
+deserialization and all server-provided continuation links. The reader
+preserves distinct intervals even when they share an ID or a start timestamp.
+
+- Physical windows filter on `phenomenonTime`. With `VERSIONING=1`, physical
+  change detection filters on `lower(systemTimeValidity)` in
   `(previous watermark, watermark]`.
-- Pages are read by `phenomenonTime`: each page starts from the last time of the
-  previous one, and reading ends with a page that brings nothing new.
-  Observations are deduplicated by `@iot.id`.
-  `@iot.nextLink` is never followed, because the API builds it with its public
-  `HOSTNAME`, which may not be reachable from the container.
+- Virtual windows and edge cutoffs use `lower(phenomenonTime)` because bucket
+  assignment uses the interval start. Virtual change detection uses
+  phenomenon-time lookback even with `VERSIONING=1`.
 
 ### Writing (`store.py`)
 
@@ -170,6 +174,33 @@ results of each Datastream, then the watermark). `upsert_results` writes on
 `(datastream_id, bucket_start)` and sets `calculated_at` to the write time of
 each row.
 
+Set `properties.samplingFrequency` on the virtual target for sampled aggregation.
+For one-minute and ten-minute inputs aligned over a full hour, with a one-minute
+nominal frequency and all six numeric rows accepted, the unchanged calculation
+gives `countTotal=60`, `countNumeric=6`, `countAccepted=6`, `expectedCount=60`
+and coverage `0.1`. Numeric results with null quality still follow the existing
+quality floor and `ignoreQuality` rules. Contributing streams need compatible
+quality encoding conventions for the decoded masks to be meaningful.
+
+Before writing a job, the store compares its starting virtual definitions
+with the current JSON under Datastream share locks held through the write
+transaction. The existing store connection must be able to take that lock on
+the writer database. An edit discards the affected calculation and normal
+scheduling retries it. Page reads remain live and an edit followed by an
+identical revert can escape this check.
+
+Live definition edits leave historic stored aggregates in place. Use
+`python -m service.recompute --datastream-id ID --from DATE --to DATE` for
+affected historical periods, or the existing reset and rebuild workflow when
+old buckets must be removed. In a sampled stream a recompute that finds an
+entirely empty bucket has no replacement row to upsert. The first scheduled
+cycle initializes enabled jobs whose initialized flag is still false.
+
+Persisted results follow target Datastream permissions. They may convey or
+reproduce restricted source values visible to the worker. The live source and
+virtual Observation RLS checks still govern live API reads. Direct SQL access
+to aggregate tables remains outside this integration.
+
 ## Running
 
 ### Service
@@ -177,6 +208,14 @@ each row.
 In development the service runs in `dev_docker-compose.yml`, built from
 `aggregation/Dockerfile`, in the istSOS4 network: it reaches the API at
 `http://api:5000<SUBPATH><VERSION>` and the database at `database:5432`.
+
+Upgrade the API before the worker. If the worker reaches the API through a
+different origin than public clients, set `INTERNAL_HOSTNAME=http://api:5000`
+in the Compose environment, substituting the worker URL's scheme, host and
+port. The API generates absolute top-level continuations under that origin
+for matching requests. Keep the version and any deployment prefix in
+`AGGREGATION_API_URL`. Nested `$expand` continuations use the public origin.
+[Public proxy and internal API configuration](../docs/mkdocs/docs/tutorial/install.md#internal-pagination-urls)
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -189,8 +228,8 @@ In development the service runs in `dev_docker-compose.yml`, built from
 | `AGGREGATION_PAGE_SIZE` | 1000 | Observations per API request |
 | `AGGREGATION_LOG_LEVEL` | INFO | Log level |
 | `VERSIONING` | 0 | 1 when istSOS4 has versioning (same variable as the API) |
-| `AGGREGATION_LOOKBACK` | `PT6H` | Without versioning: window read again at every cycle (fixed ISO 8601 duration) |
-| `AGGREGATION_DAILY_LOOKBACK` | `P7D` | Without versioning: window of the first cycle of each day (not shorter than `AGGREGATION_LOOKBACK`) |
+| `AGGREGATION_LOOKBACK` | `PT6H` | Phenomenon-time window read again at each cycle for virtual streams and for physical streams without versioning |
+| `AGGREGATION_DAILY_LOOKBACK` | `P7D` | Phenomenon-time window for the first cycle of the day, at least as long as `AGGREGATION_LOOKBACK` |
 
 Behaviour of the loop (`service.py`):
 

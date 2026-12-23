@@ -1,4 +1,3 @@
-import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,30 +20,14 @@ class FakeClient:
         assert entity is Datastream
         return self.datastream
 
-    def iter_list(self, entity, **query):
-        """Yields the observations not before the latest "phenomenonTime ge" bound, in order."""
+    def iter(self, entity, **query):
         assert entity is ApiObservation
         self.calls.append(query)
-        items = sorted(
+        yield from sorted(
             self.observations,
             key=lambda item: instant_of(item.phenomenon_time),
+            reverse=query["orderby"] == "phenomenonTime desc",
         )
-        bounds = re.findall(
-            r"phenomenonTime ge (\S+)", query.get("filter") or ""
-        )
-        if bounds:
-            lowest = max(
-                datetime.fromisoformat(bound.replace("Z", "+00:00"))
-                for bound in bounds
-            )
-            items = [
-                item
-                for item in items
-                if instant_of(item.phenomenon_time) >= lowest
-            ]
-        if query.get("orderby") == "phenomenonTime desc":
-            items = list(reversed(items))
-        yield from items
 
 
 def api_observation(iot_id, time, result=1.0, quality="15"):
@@ -56,6 +39,22 @@ def api_observation(iot_id, time, result=1.0, quality="15"):
             "resultQuality": quality,
         }
     )
+
+
+def test_nodata_pair_is_missing_only_for_virtual_reads():
+    stamp = "2026-11-25T10:10:00+01:00"
+    source = Source(FakeClient([
+        api_observation(1, stamp, -999.9, 0),
+        api_observation(2, stamp, -999.9, 15),
+        api_observation(3, stamp, 2, 0),
+    ]))
+    time = datetime.fromisoformat(stamp)
+    physical = source.observations(10, time, time)
+    virtual = source.observations(10, time, time, virtual=True)
+    assert [row.result for row in physical] == [-999.9, -999.9, 2]
+    assert [(row.result, row.result_quality) for row in virtual] == [
+        (None, 0), (-999.9, 15), (2, 0)
+    ]
 
 
 def test_api_time_is_utc():
@@ -82,7 +81,8 @@ def test_observations_query_and_conversion():
         datetime(2026, 11, 25, 11, tzinfo=CET),
     )
     assert client.calls[0] == {
-        "filter": "Datastream/@iot.id eq 10 and phenomenonTime ge 2026-11-25T09:00:00Z "
+        "parent": "Datastreams(10)",
+        "filter": "phenomenonTime ge 2026-11-25T09:00:00Z "
         "and phenomenonTime le 2026-11-25T10:00:00Z",
         "select": "@iot.id,phenomenonTime,result,resultQuality",
         "orderby": "phenomenonTime asc",
@@ -95,20 +95,33 @@ def test_observations_query_and_conversion():
     assert (observation.result, observation.result_quality) == (2.5, "15")
 
 
-def test_duplicates_from_shifted_pages_are_removed():
+def test_virtual_observations_preserve_inherited_ids_and_interval_ties():
     client = FakeClient(
         [
-            api_observation(1, "2026-11-25T10:10:00+01:00"),
-            api_observation(2, "2026-11-25T10:20:00+01:00"),
-            api_observation(2, "2026-11-25T10:20:00+01:00"),
+            api_observation(2, "2026-11-25T10:20:00+01:00", result=5),
+            api_observation(
+                2, "2026-11-25T10:20:00+01:00/2026-11-25T10:30:00+01:00",
+                result=None, quality=None,
+            ),
         ]
     )
-    result = Source(client).observations(
+    result = Source(client, page_size=1).observations(
         10,
         datetime(2026, 11, 25, 10, tzinfo=CET),
         datetime(2026, 11, 25, 11, tzinfo=CET),
+        virtual=True,
     )
-    assert len(result) == 2
+    assert client.calls == [{
+        "parent": "Datastreams(10)",
+        "filter": "lower(phenomenonTime) ge 2026-11-25T09:00:00Z "
+        "and lower(phenomenonTime) le 2026-11-25T10:00:00Z",
+        "select": "@iot.id,phenomenonTime,result,resultQuality",
+        "orderby": "phenomenonTime asc",
+        "top": 1,
+    }]
+    assert [o.result for o in result] == [5, None]
+    assert result[0].phenomenon_time == result[1].phenomenon_time
+    assert result[1].result_quality is None
 
 
 def test_interval_phenomenon_time_uses_its_start():
@@ -134,8 +147,9 @@ def test_changed_observations_filter_on_system_time():
         datetime(2026, 11, 25, 10, tzinfo=CET),
         datetime(2026, 11, 25, 10, 10, tzinfo=CET),
     )
+    assert client.calls[0]["parent"] == "Datastreams(7)"
     assert client.calls[0]["filter"] == (
-        "Datastream/@iot.id eq 7 and lower(systemTimeValidity) gt 2026-11-25T09:00:00Z "
+        "lower(systemTimeValidity) gt 2026-11-25T09:00:00Z "
         "and lower(systemTimeValidity) le 2026-11-25T09:10:00Z"
     )
 
@@ -157,18 +171,18 @@ def test_first_and_last_observation_time():
     assert client.calls[-1]["top"] == 1
 
 
-def test_last_observation_time_until():
+@pytest.mark.parametrize("virtual", [False, True])
+def test_last_observation_time_until(virtual):
     client = FakeClient()
     assert (
         Source(client).last_observation_time(
-            3, until=datetime(2026, 11, 25, 12, tzinfo=CET)
+            3, until=datetime(2026, 11, 25, 12, tzinfo=CET), virtual=virtual
         )
         is None
     )
-    assert (
-        client.calls[0]["filter"]
-        == "Datastream/@iot.id eq 3 and phenomenonTime le 2026-11-25T11:00:00Z"
-    )
+    assert client.calls[0]["parent"] == "Datastreams(3)"
+    field = "lower(phenomenonTime)" if virtual else "phenomenonTime"
+    assert client.calls[0]["filter"] == f"{field} le 2026-11-25T11:00:00Z"
 
 
 def datastream(properties):
@@ -216,81 +230,6 @@ def test_datastream_info_invalid_frequency():
         Source(client).datastream_info(10)
 
 
-def test_pages_follow_phenomenon_time_not_next_link():
-    observations = [
-        api_observation(k, f"2026-11-25T10:{k:02d}:00+01:00")
-        for k in range(10)
-    ]
-    # two observations share 10:04
-    observations.append(api_observation(99, "2026-11-25T10:04:00+01:00"))
-    client = FakeClient(observations)
-    result = Source(client, page_size=3).observations(
-        10,
-        datetime(2026, 11, 25, 10, tzinfo=CET),
-        datetime(2026, 11, 25, 11, tzinfo=CET),
-    )
-    assert len(result) == 11
-    assert [o.phenomenon_time for o in result] == sorted(
-        o.phenomenon_time for o in result
-    )
-    assert (
-        "phenomenonTime ge 2026-11-25T09:02:00Z" in client.calls[1]["filter"]
-    )
-    assert all(call["top"] == 3 for call in client.calls)
-
-
-def test_a_page_never_reads_past_page_size():
-    client = FakeClient(
-        [
-            api_observation(k, f"2026-11-25T10:{k:02d}:00+01:00")
-            for k in range(10)
-        ]
-    )
-    page = Source(client, page_size=4).read_page("Datastream/@iot.id eq 10")
-    assert len(page) == 4
-
-
-def test_too_many_observations_at_one_time_is_an_error():
-    client = FakeClient(
-        [api_observation(k, "2026-11-25T10:05:00+01:00") for k in range(5)]
-    )
-    with pytest.raises(SourceError):
-        Source(client, page_size=3).observations(
-            10,
-            datetime(2026, 11, 25, 10, tzinfo=CET),
-            datetime(2026, 11, 25, 11, tzinfo=CET),
-        )
-
-
-class CappedClient(FakeClient):
-    """Server that returns at most cap observations whatever $top asks."""
-
-    def __init__(self, observations, cap):
-        super().__init__(observations)
-        self.cap = cap
-
-    def iter_list(self, entity, **query):
-        for count, item in enumerate(super().iter_list(entity, **query)):
-            if count == self.cap:
-                return
-            yield item
-
-
-def test_a_server_cap_on_top_loses_no_data():
-    observations = [
-        api_observation(k, f"2026-11-25T10:{k:02d}:00+01:00")
-        for k in range(25)
-    ]
-    result = Source(
-        CappedClient(observations, cap=4), page_size=10
-    ).observations(
-        10,
-        datetime(2026, 11, 25, 10, tzinfo=CET),
-        datetime(2026, 11, 25, 11, tzinfo=CET),
-    )
-    assert len(result) == 25
-
-
 def test_an_empty_period_needs_one_request():
     client = FakeClient([])
     assert (
@@ -302,3 +241,16 @@ def test_an_empty_period_needs_one_request():
         == []
     )
     assert len(client.calls) == 1
+
+
+def test_datastream_info_reads_virtual_definition():
+    definition = {
+        "sources": [{"alias": "T", "datastreamId": 11}],
+        "expressions": [{"expression": "T"}],
+    }
+    source = Source(
+        FakeClient(datastream=datastream({"samplingFrequency": "PT1M", "virtual": definition}))
+    )
+    info = source.datastream_info(10)
+    assert info.virtual_definition == definition
+    assert info.sampling_step == timedelta(minutes=1)

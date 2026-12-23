@@ -22,6 +22,7 @@ from app.utils.utils import (
     get_result_type_and_column,
     safe_parse_datetime,
 )
+from app.virtual_datastreams.configuration import require_physical
 from app.v1.endpoints.exceptions import BadRequest, NotFound
 from app.v1.endpoints.functions import (
     get_observation_type,
@@ -32,7 +33,7 @@ from asyncpg.types import Range
 from fastapi import APIRouter, Body, Depends, Header, status
 from fastapi.responses import Response
 
-from .functions import check_id_exists, set_commit
+from .functions import set_commit
 
 v1 = APIRouter()
 
@@ -117,10 +118,7 @@ async def bulk_update_observations(
 
             for datastream_id, ids, values in sets:
                 # Raising rolls back the sets already updated, and the role.
-                if not await check_id_exists(
-                    conn, "Datastream", datastream_id
-                ):
-                    raise NotFound(f"Datastream {datastream_id} not found.")
+                await require_physical(conn, datastream_id)
                 missing = await get_missing_observation_ids(
                     conn, datastream_id, ids
                 )

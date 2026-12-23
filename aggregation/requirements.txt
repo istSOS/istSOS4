@@ -1,3 +1,3 @@
-istsos4-client==0.4.2
+istsos4-client==0.5.0
 psycopg[binary]>=3.1
 croniter==6.2.4

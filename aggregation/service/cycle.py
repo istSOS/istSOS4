@@ -17,9 +17,9 @@
 One cycle over every enabled configuration: plan the buckets, read the
 observations, calculate and write the results. The results of each
 Datastream are committed as soon as it is done, together with its
-initialized flag after a first run; the new watermark only when every
-enabled Datastream succeeded (all or nothing). With test_only nothing is
-written.
+initialized flag after a first run; the new watermark only when no attempted
+Datastream failed. Jobs awaiting navigation support are skipped. With test_only
+nothing is written.
 
 A Datastream initialized in a cycle whose watermark is not saved reads, at
 the next cycle, the changes since the previous watermark: a part its first
@@ -31,13 +31,13 @@ with versioning
     the observations whose current version was written after the previous
     watermark (lower(systemTimeValidity)): new, late and corrected values of
     any age.
-without versioning
-    systemTimeValidity does not exist: the observations with phenomenonTime
+without versioning or for virtual observations
+    the observations with phenomenonTime
     in a window before the previous watermark are read again and their
     buckets recalculated. The window is short (lookback) at every cycle and
     long (daily_lookback) at the first cycle of each day, in the fixed offset
-    of the configuration. Changes older than the window need a reset of the
-    Datastream. Deleted observations are not detected (they do not happen).
+    of the configuration. Historical changes outside the window need manual
+    recomputation. Deletions can leave stale buckets for an operator to rebuild.
 """
 
 import bisect
@@ -57,7 +57,7 @@ from service.planning import (
     plan_initial,
     scheduled_candidates,
 )
-from service.source import Source
+from service.source import DatastreamInfo, Source, SourceError
 from service.store import Configuration, Store
 
 logger = logging.getLogger("aggregation")
@@ -181,9 +181,11 @@ def changed_observations(
     previous_watermark: datetime,
     watermark: datetime,
     changes: ChangeDetection,
+    *,
+    virtual: bool,
 ) -> list:
     """Observations changed since the previous watermark (see ChangeDetection)."""
-    if changes.versioning:
+    if changes.versioning and not virtual:
         return source.changed_observations(
             config.datastream_id, previous_watermark, watermark
         )
@@ -191,6 +193,7 @@ def changed_observations(
         config.datastream_id,
         change_window_start(config, previous_watermark, watermark, changes),
         watermark,
+        virtual=virtual,
     )
 
 
@@ -233,13 +236,15 @@ def compute_plan(
     settings: CalculationSettings,
     domain_start: datetime | None,
     read_span: timedelta = READ_SPAN,
+    *,
+    virtual: bool = False,
 ) -> dict:
     """{interval: results} of the planned buckets, reading each window of buckets once."""
     results = {interval: [] for interval in INTERVALS}
     for window in read_windows(plan.buckets, read_span):
         first = min(bucket.start for interval, bucket in window)
         last = min(max(bucket.end for interval, bucket in window), plan.until)
-        observations = source.observations(datastream_id, first, last)
+        observations = source.observations(datastream_id, first, last, virtual=virtual)
         observations.sort(key=lambda observation: observation.phenomenon_time)
         times = [observation.phenomenon_time for observation in observations]
         for interval, bucket in window:
@@ -273,6 +278,20 @@ def domain_start_of(source: Source, config: Configuration) -> datetime | None:
     return first
 
 
+def capture_definitions(
+    store: Store, config: Configuration, info: DatastreamInfo
+) -> dict[int, dict]:
+    """Capture definitions affecting this operation before any Observation reads."""
+    definitions = {}
+    if info.virtual_definition is not None:
+        definitions[config.datastream_id] = info.virtual_definition
+    if config.mode == "event":
+        reference = store.virtual_definition(config.reference_datastream_id)
+        if reference is not None:
+            definitions[config.reference_datastream_id] = reference
+    return definitions
+
+
 def process_datastream(
     store: Store,
     source: Source,
@@ -287,6 +306,8 @@ def process_datastream(
     datastream_id = config.datastream_id
     report = DatastreamReport(datastream_id)
     info = source.datastream_info(datastream_id)
+    definitions = capture_definitions(store, config, info)
+    virtual = info.virtual_definition is not None
     if config.mode == "sampled" and info.sampling_step is None:
         raise ValueError(
             f"Datastream {datastream_id} has no samplingFrequency in properties"
@@ -299,7 +320,9 @@ def process_datastream(
     reference_last = None
     if config.mode == "event":
         reference_last = source.last_observation_time(
-            config.reference_datastream_id, until=watermark
+            config.reference_datastream_id,
+            until=watermark,
+            virtual=config.reference_datastream_id in definitions,
         )
 
     domain_start = domain_start_of(source, config)
@@ -315,7 +338,12 @@ def process_datastream(
         )
     else:
         changed = changed_observations(
-            source, config, previous_watermark, watermark, changes
+            source,
+            config,
+            previous_watermark,
+            watermark,
+            changes,
+            virtual=virtual,
         )
         if config.mode == "sampled":
             keys = [
@@ -353,9 +381,9 @@ def process_datastream(
 
     report.until = plan.until
     computed = compute_plan(
-        source, datastream_id, plan, settings, domain_start
+        source, datastream_id, plan, settings, domain_start, virtual=virtual
     )
-    record_results(store, report, plan, computed, test_only)
+    record_results(store, report, plan, computed, test_only, definitions)
     report.seconds = time.monotonic() - started
     return report
 
@@ -366,8 +394,15 @@ def record_results(
     plan: Plan,
     computed: dict,
     test_only: bool,
+    definitions: dict[int, dict],
 ) -> None:
     """Count the planned buckets and write the results (keep them in test_only)."""
+    if not test_only:
+        for datastream_id, original in sorted(definitions.items()):
+            if store.virtual_definition(datastream_id, lock=True) != original:
+                raise SourceError(
+                    f"Virtual definition of Datastream {datastream_id} changed during calculation"
+                )
     for interval in INTERVALS:
         report.planned[interval] = len(plan.buckets.get(interval, ()))
         results = computed[interval]

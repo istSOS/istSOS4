@@ -67,6 +67,7 @@ from service.configure import (
 from service.cycle import (
     DatastreamReport,
     calculation_settings,
+    capture_definitions,
     compute_plan,
     domain_start_of,
     plan_config,
@@ -144,6 +145,7 @@ def recompute_datastream(
     datastream_id = config.datastream_id
     report = DatastreamReport(datastream_id)
     info = source.datastream_info(datastream_id)
+    definitions = capture_definitions(store, config, info)
     if config.mode == "sampled" and info.sampling_step is None:
         raise ValueError(
             f"Datastream {datastream_id} has no samplingFrequency in properties"
@@ -170,7 +172,9 @@ def recompute_datastream(
     reference_last = None
     if config.mode == "event":
         reference_last = source.last_observation_time(
-            config.reference_datastream_id, until=watermark
+            config.reference_datastream_id,
+            until=watermark,
+            virtual=config.reference_datastream_id in definitions,
         )
     domain_start = domain_start_of(source, config)
     plan = plan_initial(
@@ -193,9 +197,14 @@ def recompute_datastream(
     )
     report.until = plan.until
     computed = compute_plan(
-        source, datastream_id, plan, calculation, domain_start
+        source,
+        datastream_id,
+        plan,
+        calculation,
+        domain_start,
+        virtual=info.virtual_definition is not None,
     )
-    record_results(store, report, plan, computed, test_only)
+    record_results(store, report, plan, computed, test_only, definitions)
     report.seconds = time.monotonic() - started
     return report
 

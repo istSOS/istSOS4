@@ -16,10 +16,10 @@
 
 from urllib.parse import urlencode
 
+from app.utils.utils import pagination_origin
 from app.v1.endpoints.aggregation_functions import (
     MAX_ID,
     TABLE,
-    base_url,
     ensure_configuration_available,
     fetch_configuration,
     pool_dependency,
@@ -27,7 +27,7 @@ from app.v1.endpoints.aggregation_functions import (
     serialize_configuration,
     user,
 )
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, Path, Query, Request
 from fastapi.responses import JSONResponse
 
 v1 = APIRouter(tags=["Aggregations"])
@@ -35,6 +35,7 @@ v1 = APIRouter(tags=["Aggregations"])
 
 @v1.get("/Aggregations", summary="List aggregation configurations")
 async def list_aggregation_configurations(
+    request: Request,
     datastream_id: int | None = Query(
         default=None, alias="datastreamId", ge=1, le=MAX_ID
     ),
@@ -63,8 +64,9 @@ async def list_aggregation_configurations(
             parameters["datastreamId"] = datastream_id
         if enabled is not None:
             parameters["enabled"] = str(enabled).lower()
+        origin = pagination_origin(request).rstrip("/")
         response["@iot.nextLink"] = (
-            f"{base_url()}/Aggregations?{urlencode(parameters)}"
+            f"{origin}{request.url.path}?{urlencode(parameters)}"
         )
     return JSONResponse(content=response)
 

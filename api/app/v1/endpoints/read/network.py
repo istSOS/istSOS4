@@ -16,7 +16,8 @@ import json
 
 from app import ANONYMOUS_VIEWER, AUTHORIZATION, REDIS
 from app.db.asyncpg_db import get_pool
-from app.db.redis_db import redis
+from app.db.redis_db import QUERY_CACHE_PREFIX, redis
+from app.utils.utils import pagination_origin
 from app.sta2rest import sta2rest
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
@@ -56,7 +57,7 @@ async def get_networks(
         data = None
 
         if REDIS:
-            result = redis.get(full_path)
+            result = redis.get(QUERY_CACHE_PREFIX + full_path)
             if result:
                 data = json.loads(result)
                 print("Cache hit")
@@ -87,6 +88,8 @@ async def get_networks(
             single_result,
             full_path,
             current_user,
+            origin=pagination_origin(request),
+            virtual_expansion_guard=data.get("virtual_expansion_guard", False),
         )
 
         return await stream_or_error(result)

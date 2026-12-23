@@ -181,6 +181,19 @@ class Store:
         )
         return {row["name"]: row["id"] for row in rows}
 
+    def virtual_definition(
+        self, datastream_id: int, *, lock: bool = False
+    ) -> dict | None:
+        """Read only the definition. A share lock lasts through the caller's writes."""
+        query = """
+            SELECT properties -> 'virtual' AS definition
+            FROM sensorthings."Datastream" WHERE id = %s
+        """
+        rows = self.query_rows(
+            query + (" FOR SHARE" if lock else ""), (datastream_id,)
+        )
+        return rows[0]["definition"] if rows else None
+
     def watermark(self) -> datetime | None:
         """Saved global watermark (None before the first successful cycle)."""
         return self.query_rows(

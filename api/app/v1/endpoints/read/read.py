@@ -14,6 +14,7 @@
 
 import json
 import logging
+import re
 from datetime import datetime, timezone
 
 import asyncpg
@@ -31,7 +32,7 @@ from app import (
     VERSIONING,
 )
 from app.db.asyncpg_db import get_pool
-from app.db.redis_db import redis
+from app.db.redis_db import QUERY_CACHE_PREFIX, redis
 from app.oauth import get_current_user
 from app.settings import serverSettings, tables
 from app.sta2rest import sta2rest
@@ -39,8 +40,12 @@ from app.sta2rest.odata_query.exceptions import (
     InvalidCollectionException,
     InvalidFieldException,
 )
-from app.utils.utils import build_nextLink
+from app.sta2rest.visitors import VIRTUAL_EXPANSION_MARKER
+from app.utils.utils import build_nextLink, pagination_origin
 from app.v1.endpoints.functions import set_role
+from app.v1.endpoints.exceptions import BadRequest, NotFound, STAError
+from app.virtual_datastreams.configuration import MAX_ID, datastream_properties, virtual
+from app.virtual_datastreams.query import read_observations as read_virtual_observations
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -48,6 +53,9 @@ from .query_parameters import CommonQueryParams, get_common_query_params
 
 v1 = APIRouter()
 logger = logging.getLogger(__name__)
+DATASTREAM_PATH = re.compile(r"(?:^|/)Datastreams?\(([0-9]{1,19})\)(?:/|$)")
+OBSERVATIONS_PATH = re.compile(r"(?:^|/)Observations?(?:\(|/|$)")
+EXPANSION_KEYS = set(sta2rest.STA2REST.ENTITY_MAPPING)
 
 
 user = Header(default=None, include_in_schema=False)
@@ -111,6 +119,8 @@ async def stream_or_error(result, media_type="application/json"):
                 "message": "Not Found",
             },
         )
+    except STAError:
+        raise
     except (
         asyncpg.PostgresConnectionError,
         asyncpg.TooManyConnectionsError,
@@ -146,6 +156,71 @@ async def stream_or_error(result, media_type="application/json"):
         )
 
 
+def unsupported_expansion(row):
+    if isinstance(row, list):
+        return any(unsupported_expansion(item) for item in row)
+    if isinstance(row, dict):
+        return row.get("Observations") == VIRTUAL_EXPANSION_MARKER or any(
+            unsupported_expansion(value) for key, value in row.items() if key in EXPANSION_KEYS
+        )
+    return False
+
+
+async def virtual_response(request, path, pool, current_user, origin):
+    target = DATASTREAM_PATH.search(path)
+    if target is None:
+        return None
+    remaining = path[target.end():]
+    observation = OBSERVATIONS_PATH.match(remaining)
+    options = request.query_params
+    if not observation and not any(option in options for option in ("$as_of", "$from_to", "$expand")):
+        return None
+    stream_id = int(target[1])
+    if stream_id > MAX_ID:
+        return None
+    async with pool.acquire() as connection:
+        async with connection.transaction(isolation="repeatable_read", readonly=True):
+            if current_user is not None or ANONYMOUS_VIEWER:
+                await set_role(connection, current_user or {"username": "guest"})
+            try:
+                properties = await datastream_properties(connection, stream_id)
+            except NotFound:
+                properties = None
+            if not virtual(properties):
+                if current_user is not None or ANONYMOUS_VIEWER:
+                    await connection.execute("RESET ROLE")
+                return None
+            if "$as_of" in options or "$from_to" in options:
+                raise BadRequest("Virtual Datastreams do not support historical queries.")
+            if not observation:
+                node = sta2rest.STA2REST.parse_query_options(request.url.query)
+                if node.expand and any(
+                    item.identifier.split("/", 1)[0] in {"Observation", "Observations"}
+                    for item in node.expand.identifiers
+                ):
+                    raise BadRequest("Virtual Observation expansion is unsupported.")
+                if current_user is not None or ANONYMOUS_VIEWER:
+                    await connection.execute("RESET ROLE")
+                return None
+            if target.start() != 0 or remaining != "Observations":
+                raise BadRequest("Use the Virtual Datastream's Observations collection directly.")
+            full_path = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+            try:
+                payload = await read_virtual_observations(
+                    connection,
+                    stream_id,
+                    properties["virtual"],
+                    full_path,
+                    options,
+                    origin=origin,
+                )
+            except asyncpg.DataError as exc:
+                raise BadRequest("Virtual expression could not be evaluated for this query.") from exc
+            if current_user is not None or ANONYMOUS_VIEWER:
+                await connection.execute("RESET ROLE")
+            return JSONResponse(content=payload)
+
+
 @v1.api_route(
     "/{path_name:path}",
     methods=["GET"],
@@ -165,6 +240,12 @@ async def catch_all_get(
         return __handle_root()
 
     try:
+        origin = pagination_origin(request)
+        virtual_result = await virtual_response(
+            request, path_name, pool, current_user, origin
+        )
+        if virtual_result is not None:
+            return virtual_result
         full_path = request.url.path
         if request.url.query:
             full_path += "?" + request.url.query
@@ -172,7 +253,7 @@ async def catch_all_get(
         data = None
 
         if REDIS:
-            result = redis.get(full_path)
+            result = redis.get(QUERY_CACHE_PREFIX + full_path)
             if result:
                 data = json.loads(result)
                 print("Cache hit")
@@ -205,13 +286,15 @@ async def catch_all_get(
             full_path,
             current_user,
             value,
+            origin=origin,
+            virtual_expansion_guard=data.get("virtual_expansion_guard", False),
         )
 
         return await stream_or_error(
             result, "text/plain" if value else "application/json"
         )
 
-    except HTTPException:
+    except (HTTPException, STAError):
         raise
     except (InvalidFieldException, InvalidCollectionException) as e:
         in_path = isinstance(
@@ -269,6 +352,9 @@ async def asyncpg_stream_results(
     full_path,
     current_user,
     value=False,
+    *,
+    origin,
+    virtual_expansion_guard=False,
 ):
     async with pgpool.acquire() as connection:
         async with connection.transaction():
@@ -304,7 +390,13 @@ async def asyncpg_stream_results(
                 if is_count and not single_result
                 else ""
             )
-            await connection.execute(f"DECLARE my_cursor CURSOR FOR {query}")
+            buffered = None
+            if not value and virtual_expansion_guard:
+                buffered = await connection.fetch(query)
+                if any(unsupported_expansion(ujson.loads(record["json"])) for record in buffered[:top - 1]):
+                    raise BadRequest("Virtual Observation expansion is unsupported.")
+            else:
+                await connection.execute(f"DECLARE my_cursor CURSOR FOR {query}")
 
             if value:
                 while True:
@@ -336,9 +428,10 @@ async def asyncpg_stream_results(
             total_rows = 0
 
             while True:
-                partition = await connection.fetch(
-                    f"FETCH {PARTITION_CHUNK} FROM my_cursor"
-                )
+                if buffered is None:
+                    partition = await connection.fetch(f"FETCH {PARTITION_CHUNK} FROM my_cursor")
+                else:
+                    partition = buffered[total_rows:total_rows + PARTITION_CHUNK]
                 if not partition:
                     break
 
@@ -403,16 +496,17 @@ async def asyncpg_stream_results(
 
             if has_rows and not single_result:
                 next_link = (
-                    build_nextLink(full_path, total_rows)
+                    build_nextLink(full_path, total_rows, origin=origin)
                     if total_rows >= top
                     else None
                 )
                 next_link_json = (
-                    f',"@iot.nextLink": "{next_link}"' if next_link else ""
+                    f',"@iot.nextLink": {json.dumps(next_link)}' if next_link else ""
                 )
                 yield "]" + next_link_json + "}"
 
-            await connection.execute("CLOSE my_cursor")
+            if buffered is None:
+                await connection.execute("CLOSE my_cursor")
 
             if current_user is not None:
                 await connection.execute("RESET ROLE")

@@ -73,8 +73,9 @@ class FakeClient:
     def __init__(self):
         self.posted = []
 
-    def iter_list(self, entity, **query):
-        datastream_id = int(query["filter"].split()[-1])
+    def iter(self, entity, *, parent, **query):
+        assert entity is ApiObservation
+        datastream_id = int(parent.removeprefix("Datastreams(").removesuffix(")"))
         value = 12.5 if datastream_id == 7 else 0.2
         yield ApiObservation.deserialize(
             {
