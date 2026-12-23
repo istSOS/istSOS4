@@ -191,6 +191,7 @@ async def catch_all_get(
         from_to_value = data.get("from_to_value")
         single_result = data.get("single_result")
         value = data.get("value")
+        data_array = data.get("data_array", False)
 
         result = asyncpg_stream_results(
             main_entity,
@@ -205,6 +206,7 @@ async def catch_all_get(
             full_path,
             current_user,
             value,
+            data_array,
         )
 
         return await stream_or_error(
@@ -269,6 +271,7 @@ async def asyncpg_stream_results(
     full_path,
     current_user,
     value=False,
+    data_array=False,
 ):
     async with pgpool.acquire() as connection:
         async with connection.transaction():
@@ -334,6 +337,7 @@ async def asyncpg_stream_results(
                 )
 
             total_rows = 0
+            has_next = False
 
             while True:
                 partition = await connection.fetch(
@@ -346,7 +350,8 @@ async def asyncpg_stream_results(
                 total_rows += partition_len
                 has_rows = True
 
-                if total_rows >= top:
+                if not data_array and total_rows >= top:
+                    has_next = True
                     partition = partition[:-1]
                     if not partition and not is_first_partition:
                         break
@@ -369,6 +374,13 @@ async def asyncpg_stream_results(
                     processed_partition = [
                         ujson.loads(record["json"]) for record in partition
                     ]
+                    if data_array:
+                        # One record per Datastream, the query already left
+                        # out the extra row.
+                        has_next = processed_partition[0]["has_next"]
+                        processed_partition = [
+                            record["group"] for record in processed_partition
+                        ]
                     partition_json = ujson.dumps(
                         processed_partition,
                         escape_forward_slashes=False,
@@ -403,9 +415,7 @@ async def asyncpg_stream_results(
 
             if has_rows and not single_result:
                 next_link = (
-                    build_nextLink(full_path, total_rows)
-                    if total_rows >= top
-                    else None
+                    build_nextLink(full_path, top) if has_next else None
                 )
                 next_link_json = (
                     f',"@iot.nextLink": "{next_link}"' if next_link else ""

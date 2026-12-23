@@ -897,10 +897,6 @@ class NodeVisitor(Visitor):
                     )
                 )
 
-        if result_format == "DataArray" and node.expand:
-            if top_value > 1:
-                top_value -= 1
-
         if has_expand_functions and "TravelTime" not in self.main_entity:
             id_attr = getattr(main_entity, "id")
             page_ids = (
@@ -915,8 +911,17 @@ class NodeVisitor(Visitor):
         else:
             main_query = main_query.limit(top_value).offset(skip_value)
 
+        data_array_has_next = None
         if result_format == "DataArray":
-            top_value += 1
+            # The rows are grouped per Datastream, so the extra row that tells
+            # if there is a next page has to be left out before grouping.
+            page = main_query.cte("page")
+            data_array_has_next = (
+                select(func.count() == top_value)
+                .select_from(page)
+                .scalar_subquery()
+            )
+            main_query = select(page).limit(top_value - 1)
 
         main_query = main_query.subquery()
         columns_to_select = []
@@ -992,9 +997,12 @@ class NodeVisitor(Visitor):
                     "main_query"
                 )
 
-        main_query = select(
-            func.row_to_json(literal_column("main_query")).label("json")
-        ).select_from(main_query)
+        row_json = func.row_to_json(literal_column("main_query"))
+        if data_array_has_next is not None:
+            row_json = func.json_build_object(
+                "group", row_json, "has_next", data_array_has_next
+            )
+        main_query = select(row_json.label("json")).select_from(main_query)
 
         as_of_value = node.as_of.value if node.as_of else None
 
@@ -1030,6 +1038,7 @@ class NodeVisitor(Visitor):
             "from_to_value": from_to_value,
             "single_result": self.single_result,
             "value": self.value,
+            "data_array": result_format == "DataArray",
         }
 
         if REDIS:
