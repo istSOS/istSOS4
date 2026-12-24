@@ -366,13 +366,12 @@ async def asyncpg_stream_results(
                         escape_forward_slashes=False,
                     )
                 else:
-                    processed_partition = [
-                        ujson.loads(record["json"]) for record in partition
-                    ]
-                    partition_json = ujson.dumps(
-                        processed_partition,
-                        escape_forward_slashes=False,
-                    )[1:-1]
+                    # Each row is already JSON text built by the database
+                    # (row_to_json); join it as is instead of parsing and
+                    # re-serializing every row.
+                    partition_json = ",".join(
+                        record["json"] for record in partition
+                    )
 
                 if is_first_partition:
                     if partition_len > 0 and not single_result:
