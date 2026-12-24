@@ -246,20 +246,9 @@ async def insertDataArrayObservation(
                     check_iot_id_in_payload(
                         obs["FeatureOfInterest"], "FeatureOfInterest"
                     )
-                    select_query = f"""
-                        SELECT last_foi_id
-                        FROM sensorthings."Datastream"
-                        WHERE id = $1::bigint;
-                    """
-                    last_foi_id = await conn.fetchval(
-                        select_query, obs["datastream_id"]
+                    await update_datastream_last_foi_id(
+                        conn, features_of_interest_id, obs["datastream_id"]
                     )
-                    if last_foi_id != features_of_interest_id:
-                        await update_datastream_last_foi_id(
-                            conn,
-                            features_of_interest_id,
-                            obs["datastream_id"],
-                        )
                 else:
                     features_of_interest_id, _ = (
                         await insert_feature_of_interest_entity(
