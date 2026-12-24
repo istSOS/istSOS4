@@ -17,6 +17,17 @@ import redis
 redis = redis.Redis(host="redis")
 
 
+def clear_query_cache():
+    """
+    Delete the compiled queries, keeping every other key.
+
+    Queries are stored under their request path, so their keys start with "/".
+    The revoked tokens in the same database never do, and must survive.
+    """
+    for key in redis.scan_iter(match="/*", count=1000):
+        redis.delete(key)
+
+
 def remove_cache(path):
     """
     Remove the cache for the specified path.
