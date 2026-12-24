@@ -6,25 +6,35 @@ from app import main
 from app.db import redis_db
 from app.sta2rest import sta2rest, visitors
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 
 class FakeRedis:
     def __init__(self, data):
         self.data = data
+        self.snapshot = list(data)
 
-    def scan_iter(self, match, count=None):
-        return iter([k for k in self.data if fnmatchcase(k, match)])
+    def scan(self, cursor, match, count):
+        # One key per page, so every page has to be read.
+        keys = self.snapshot
+        page = [k for k in keys[cursor : cursor + 1] if fnmatchcase(k, match)]
+        return (cursor + 1) % len(keys), page
 
-    def delete(self, key):
-        del self.data[key]
+    def delete(self, *keys):
+        for key in keys:
+            del self.data[key]
 
 
 @pytest.fixture
 def no_wait(monkeypatch):
-    async def sleep(_):
-        pass
+    clock = [0]
+
+    async def sleep(seconds):
+        clock[0] += seconds
 
     monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(main.time, "monotonic", lambda: clock[0])
+    return clock
 
 
 def start_api(monkeypatch, redis_enabled):
@@ -48,7 +58,7 @@ def test_startup_drops_queries_and_keeps_revoked_tokens(monkeypatch):
             "eyJhbGciOiJIUzI1NiJ9.e30.a-b_c": "logged_out",
         }
     )
-    monkeypatch.setattr(redis_db, "redis", fake)
+    monkeypatch.setattr(redis_db, "startup_redis", fake)
 
     start_api(monkeypatch, 1)
 
@@ -64,13 +74,14 @@ def test_startup_does_not_touch_redis_when_disabled(monkeypatch):
     start_api(monkeypatch, 0)
 
 
-def test_startup_waits_for_redis(monkeypatch, no_wait):
+@pytest.mark.parametrize("error", [RedisConnectionError, RedisTimeoutError])
+def test_startup_waits_for_redis(monkeypatch, no_wait, error):
     attempts = []
 
     def clear():
         attempts.append(1)
         if len(attempts) < 3:
-            raise RedisConnectionError("not ready")
+            raise error("not ready")
 
     monkeypatch.setattr(main, "clear_query_cache", clear)
 
@@ -87,6 +98,8 @@ def test_startup_fails_when_redis_stays_unreachable(monkeypatch, no_wait):
 
     with pytest.raises(RedisConnectionError):
         start_api(monkeypatch, 1)
+
+    assert no_wait[0] == main.REDIS_STARTUP_SECONDS
 
 
 def test_cached_queries_expire(monkeypatch):

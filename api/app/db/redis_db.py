@@ -13,7 +13,11 @@
 # limitations under the License.
 
 import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
+# Used while the API starts, which has its own retry loop: fail at once.
+startup_redis = redis.Redis(host="redis", retry=Retry(NoBackoff(), 0))
 redis = redis.Redis(host="redis")
 
 # Compiled queries expire, so URLs requested only once do not pile up.
@@ -27,8 +31,15 @@ def clear_query_cache():
     Queries are stored under their request path, so their keys start with "/".
     The revoked tokens in the same database never do, and must survive.
     """
-    for key in redis.scan_iter(match="/*", count=1000):
-        redis.delete(key)
+    cursor = 0
+    while True:
+        cursor, keys = startup_redis.scan(
+            cursor=cursor, match="/*", count=1000
+        )
+        if keys:
+            startup_redis.delete(*keys)
+        if cursor == 0:
+            break
 
 
 def remove_cache(path):
