@@ -38,7 +38,9 @@ def test_network_control_info(client, network_seed):
         .rstrip("/")
         .endswith(f"Networks({format_id(network_seed.net_a_id)})")
     )
-    assert "Datastreams@iot.navigationLink" in doc
+    assert doc["Datastreams@iot.navigationLink"].endswith(
+        f"Networks({format_id(network_seed.net_a_id)})/Datastreams"
+    )
 
 
 def test_network_selflink_resolves(client, network_seed):

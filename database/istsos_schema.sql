@@ -294,7 +294,7 @@ BEGIN
         $$ LANGUAGE SQL;
 
         CREATE OR REPLACE FUNCTION "Datastreams@iot.navigationLink"(sensorthings."Network") RETURNS text AS $$
-            SELECT '/Network(' || $1.id || ')/Datastreams';
+            SELECT '/Networks(' || $1.id || ')/Datastreams';
         $$ LANGUAGE SQL;
 
         ALTER TABLE sensorthings."Datastream" 
@@ -377,7 +377,8 @@ CREATE OR REPLACE FUNCTION sensorthings.expand(
     select_node text DEFAULT ''::text,
     filter_node text DEFAULT ''::text,
     orderby_node text DEFAULT ''::text,
-    expand_node text DEFAULT ''::text)
+    expand_node text DEFAULT ''::text,
+    ids_query_ text DEFAULT ''::text)
     RETURNS json
     LANGUAGE 'plpgsql'
     COST 100
@@ -390,9 +391,22 @@ DECLARE
 	id_column text := CASE WHEN show_id THEN 'id' ELSE 'id as "@iot.id"' END;
     preliminary_count integer;
 	total_count integer;
+    page_ids bigint[];
+    page_clause text := '';
+    count_query_ text := CASE WHEN ids_query_ <> '' THEN ids_query_ ELSE query_ END;
 BEGIN
 
     IF one_to_many_ THEN
+        IF ids_query_ <> '' THEN
+            EXECUTE format(
+                'SELECT array_agg(p.id) FROM (
+                    SELECT p.id FROM (%s) p WHERE p.%s = %s LIMIT %s OFFSET %s
+                ) p',
+                ids_query_, fk_field_, fk_id_, limit_, offset_
+            ) INTO page_ids;
+            page_clause := format(' AND d.id = ANY(%L::bigint[])', COALESCE(page_ids, '{}'));
+        END IF;
+
         EXECUTE format(
 			'SELECT COALESCE
 				(
@@ -401,12 +415,13 @@ BEGIN
 						FROM (
 							SELECT %s, *
 							FROM (%s) d
-							WHERE d.%s = %s
+							WHERE d.%s = %s%s
 							LIMIT %s OFFSET %s
 						) %I
 					), ''[]''
 				)',
-			table_, fk_field_, 'id', id_column, query_, fk_field_, fk_id_, limit_, offset_, table_
+			table_, fk_field_, 'id', id_column, query_, fk_field_, fk_id_, page_clause,
+			limit_, CASE WHEN ids_query_ <> '' THEN 0 ELSE offset_ END, table_
 		) INTO result;
 
         IF jsonb_array_length(result) > limit_ - 1 THEN
@@ -444,22 +459,22 @@ BEGIN
                 -- Full count mode: get the exact count
                 EXECUTE format(
                     'SELECT COUNT(*) FROM (%s) d WHERE d.%s = %s',
-                    query_, fk_field_, fk_id_
+                    count_query_, fk_field_, fk_id_
                 ) INTO total_count;
             
             ELSIF count_mode_ = 'LIMIT_ESTIMATE' THEN
                 -- Limit estimate mode: get preliminary count with a limit
                 EXECUTE format(
                     'SELECT COUNT(*) FROM (%s) d WHERE d.%s = %s LIMIT %s',
-                    query_, fk_field_, fk_id_, count_estimate_threshold_
+                    count_query_, fk_field_, fk_id_, count_estimate_threshold_
                 ) INTO preliminary_count;
 
-                IF preliminary_count == count_estimate_threshold_ THEN
+                IF preliminary_count = count_estimate_threshold_ THEN
                     -- Use count estimate if preliminary count exceeds threshold
                     EXECUTE format(
                         'SELECT sensorthings.count_estimate(
                             ''SELECT 1 FROM (%s) d WHERE d.%s = %s'')',
-                        replace(query_, '''', ''''''), fk_field_, fk_id_
+                        replace(count_query_, '''', ''''''), fk_field_, fk_id_
                     ) INTO total_count;
                 ELSE
                     -- Use preliminary count if below threshold
@@ -471,14 +486,14 @@ BEGIN
                 EXECUTE format(
                     'SELECT sensorthings.count_estimate(
                         ''SELECT 1 FROM (%s) d WHERE d.%s = %s'')',
-                    replace(query_, '''', ''''''), fk_field_, fk_id_
+                    replace(count_query_, '''', ''''''), fk_field_, fk_id_
                 ) INTO total_count;
 
                 -- Perform a precise count with limit if the estimate is below threshold
                 IF total_count < count_estimate_threshold_ THEN
                     EXECUTE format(
                         'SELECT COUNT(*) FROM (%s) d WHERE d.%s = %s LIMIT %s',
-                        query_, fk_field_, fk_id_, count_estimate_threshold_
+                        count_query_, fk_field_, fk_id_, count_estimate_threshold_
                     ) INTO total_count;
                 END IF;
             END IF;
@@ -529,7 +544,8 @@ CREATE OR REPLACE FUNCTION sensorthings.expand_many2many(
     select_node text DEFAULT ''::text,
     filter_node text DEFAULT ''::text,
     orderby_node text DEFAULT ''::text,
-    expand_node text DEFAULT ''::text)
+    expand_node text DEFAULT ''::text,
+    ids_query_ text DEFAULT ''::text)
     RETURNS json
     LANGUAGE 'plpgsql'
     COST 100
@@ -541,7 +557,23 @@ DECLARE
     id_column text := CASE WHEN show_id THEN 'm.id' ELSE 'm.id as "@iot.id"' END;
     preliminary_count integer;
 	total_count integer;
+    page_ids bigint[];
+    page_clause text := '';
+    count_query_ text := CASE WHEN ids_query_ <> '' THEN ids_query_ ELSE query_ END;
 BEGIN
+    IF ids_query_ <> '' THEN
+        EXECUTE format(
+            'SELECT array_agg(p.id) FROM (
+                SELECT m.id FROM (%s) m
+                JOIN %s jt ON m.id = jt.%s
+                WHERE jt.%s = %s
+                LIMIT %s OFFSET %s
+            ) p',
+            ids_query_, join_table_, related_fk_field1_, related_fk_field2_, fk_id_, limit_, offset_
+        ) INTO page_ids;
+        page_clause := format(' AND m.id = ANY(%L::bigint[])', COALESCE(page_ids, '{}'));
+    END IF;
+
     EXECUTE format(
         'SELECT COALESCE
 			(
@@ -551,12 +583,13 @@ BEGIN
 						SELECT %s, m.* 
 				      	FROM (%s) m
 				      	JOIN %s jt ON m.id = jt.%s
-				      	WHERE jt.%s = %s
+				      	WHERE jt.%s = %s%s
 				      	LIMIT %s OFFSET %s
 					) %I
 				), ''[]''
 			)',
-			table_, 'id', id_column, query_, join_table_, related_fk_field1_, related_fk_field2_, fk_id_, limit_, offset_, table_
+			table_, 'id', id_column, query_, join_table_, related_fk_field1_, related_fk_field2_, fk_id_, page_clause,
+			limit_, CASE WHEN ids_query_ <> '' THEN 0 ELSE offset_ END, table_
     ) INTO result;
 
     IF jsonb_array_length(result) > limit_ - 1 THEN
@@ -596,7 +629,7 @@ BEGIN
                 'SELECT COUNT(*) FROM (%s) m 
                 JOIN %s jt ON m.id = jt.%s
                 WHERE jt.%s = %s',
-                query_,
+                count_query_,
                 join_table_,
                 related_fk_field1_,
                 related_fk_field2_,
@@ -610,7 +643,7 @@ BEGIN
                 JOIN %s jt ON m.id = jt.%s
                 WHERE jt.%s = %s
                 LIMIT %s',
-                query_,
+                count_query_,
                 join_table_,
                 related_fk_field1_,
                 related_fk_field2_,
@@ -624,7 +657,7 @@ BEGIN
                     'SELECT sensorthings.count_estimate(''SELECT 1 FROM (%s) m 
                     JOIN %s jt ON m.id = jt.%s
                     WHERE jt.%s = %s'')',
-                    replace(query_, '''', ''''''),
+                    replace(count_query_, '''', ''''''),
                     join_table_,
                     related_fk_field1_,
                     related_fk_field2_,
@@ -641,7 +674,7 @@ BEGIN
                 'SELECT sensorthings.count_estimate(''SELECT 1 FROM (%s) m 
                 JOIN %s jt ON m.id = jt.%s
                 WHERE jt.%s = %s'')',
-                replace(query_, '''', ''''''),
+                replace(count_query_, '''', ''''''),
                 join_table_,
                 related_fk_field1_,
                 related_fk_field2_,
@@ -655,7 +688,7 @@ BEGIN
                     JOIN %s jt ON m.id = jt.%s
                     WHERE jt.%s = %s
                     LIMIT %s',
-                    query_,
+                    count_query_,
                     join_table_,
                     related_fk_field1_,
                     related_fk_field2_,

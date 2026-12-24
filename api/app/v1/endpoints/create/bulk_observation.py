@@ -19,10 +19,8 @@ from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.oauth import get_current_user
 from app.utils.utils import (
-    OBSERVATION_JSON_FIELDS,
     coerce_result,
     get_result_type_and_column,
-    json_text,
     safe_parse_datetime,
 )
 from app.v1.endpoints.delete.filtered_delete_observation import (
@@ -42,7 +40,12 @@ from .functions import create_entity, set_commit, update_datastream_last_foi_id
 
 v1 = APIRouter()
 
-RESULT_COLUMNS = ["resultNumber", "resultBoolean", "resultString", "resultJSON"]
+RESULT_COLUMNS = [
+    "resultNumber",
+    "resultBoolean",
+    "resultString",
+    "resultJSON",
+]
 
 
 user = Header(default=None, include_in_schema=False)
@@ -185,10 +188,10 @@ async def insertBulkObservation(
             if "resultTime" in row_components
             else -1
         )
-        json_idx = [
+        json_idxs = [
             i
-            for i, component in enumerate(row_components)
-            if component in OBSERVATION_JSON_FIELDS
+            for i, c in enumerate(row_components)
+            if c in ("resultQuality", "parameters")
         ]
         datastream_observation_type = await get_observation_type(
             conn, datastream_id
@@ -205,8 +208,10 @@ async def insertBulkObservation(
             result = dict(zip(columns, values))
             if result["resultJSON"] is not None:
                 result["resultJSON"] = json.dumps(result["resultJSON"])
-            for i in json_idx:
-                obs[i] = json_text(obs[i])
+
+            for idx in json_idxs:
+                if obs[idx] is not None and not isinstance(obs[idx], str):
+                    obs[idx] = json.dumps(obs[idx])
 
             if result_time_idx > -1:
                 obs[result_time_idx] = safe_parse_datetime(
