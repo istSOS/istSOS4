@@ -16,6 +16,9 @@ import redis
 
 redis = redis.Redis(host="redis")
 
+# Compiled queries expire, so URLs requested only once do not pile up.
+QUERY_CACHE_SECONDS = 24 * 60 * 60
+
 
 def clear_query_cache():
     """

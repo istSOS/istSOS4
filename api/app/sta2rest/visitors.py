@@ -24,7 +24,7 @@ from app import (
     VERSION,
     VERSIONING,
 )
-from app.db.redis_db import redis
+from app.db.redis_db import QUERY_CACHE_SECONDS, redis
 from app.db.sqlalchemy_db import engine
 from app.models import *
 from app.sta2rest import sta2rest
@@ -1033,7 +1033,11 @@ class NodeVisitor(Visitor):
         }
 
         if REDIS:
-            redis.set(self.full_path, json.dumps(main_query))
+            redis.set(
+                self.full_path,
+                json.dumps(main_query),
+                ex=QUERY_CACHE_SECONDS,
+            )
 
         return main_query
 

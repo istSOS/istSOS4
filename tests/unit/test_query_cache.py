@@ -4,6 +4,7 @@ from fnmatch import fnmatchcase
 import pytest
 from app import main
 from app.db import redis_db
+from app.sta2rest import sta2rest, visitors
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 
@@ -86,3 +87,20 @@ def test_startup_fails_when_redis_stays_unreachable(monkeypatch, no_wait):
 
     with pytest.raises(RedisConnectionError):
         start_api(monkeypatch, 1)
+
+
+def test_cached_queries_expire(monkeypatch):
+    stored = {}
+
+    class Recorder:
+        def set(self, key, value, ex=None):
+            stored[key] = ex
+
+    monkeypatch.setattr(visitors, "REDIS", 1)
+    monkeypatch.setattr(visitors, "redis", Recorder())
+
+    sta2rest.STA2REST.convert_query("/istsos4/v1.1/Things?$top=1")
+
+    assert stored == {
+        "/istsos4/v1.1/Things?$top=1": redis_db.QUERY_CACHE_SECONDS
+    }
