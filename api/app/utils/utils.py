@@ -206,6 +206,25 @@ def coerce_result(value, observation_type):
     return value
 
 
+# Observation columns stored as JSONB: any JSON value is allowed.
+OBSERVATION_JSON_FIELDS = ("resultQuality", "parameters")
+
+
+def json_text(value):
+    """JSONB value as asyncpg binds it: a string is the JSON text itself
+    (as before), any other value (number, boolean, list, object) is dumped."""
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
+def handle_json_fields(payload):
+    """Dump the JSONB Observation fields of payload, see json_text."""
+    for key in OBSERVATION_JSON_FIELDS:
+        if key in payload:
+            payload[key] = json_text(payload[key])
+
+
 def handle_result_field(payload, observation_type=None):
     """
     Updates the payload dictionary by handling the 'result' field.

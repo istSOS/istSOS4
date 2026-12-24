@@ -21,6 +21,7 @@ from app.utils.utils import (
     check_iot_id_in_payload,
     check_missing_properties,
     handle_datetime_fields,
+    handle_json_fields,
     handle_result_field,
     validate_epsg,
 )
@@ -533,6 +534,7 @@ async def insert_observation_entity(
             payload,
             await get_observation_type(connection, payload["datastream_id"]),
         )
+        handle_json_fields(payload)
 
         if payload.get("phenomenonTimeStart") is None:
             current_time = datetime.now()

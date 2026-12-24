@@ -18,6 +18,7 @@ from app import AUTHORIZATION, NETWORK, VERSIONING
 from app.utils.utils import (
     handle_associations,
     handle_datetime_fields,
+    handle_json_fields,
     handle_result_field,
     validate_epsg,
 )
@@ -444,6 +445,8 @@ async def update_observation_entity(
             )
             observation_type = found and found[0]
         handle_result_field(payload, observation_type)
+
+    handle_json_fields(payload)
 
     if payload:
         return await update_entity(

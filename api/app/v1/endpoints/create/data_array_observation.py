@@ -23,6 +23,7 @@ from app.utils.utils import (
     check_iot_id_in_payload,
     check_missing_properties,
     handle_datetime_fields,
+    handle_json_fields,
     handle_result_field,
 )
 from app.v1.endpoints.error_response import error_response
@@ -279,6 +280,7 @@ async def insertDataArrayObservation(
             check_missing_properties(obs, ["Datastream", "FeaturesOfInterest"])
             handle_datetime_fields(obs)
             handle_result_field(obs, observation_type)
+            handle_json_fields(obs)
 
             if obs.get("phenomenonTimeStart") is None:
                 current_time = datetime.now()
