@@ -82,7 +82,10 @@ BEGIN
 
     IF (TG_OP = 'DELETE') THEN
         -- Commit of the DELETE, set by the API only for the target row (not for cascaded rows)
-        IF current_setting('istsos.delete_target', true) = target_table || ':' || OLD.id THEN
+        IF current_setting('istsos.delete_target', true) IN (
+            target_table || ':' || OLD.id,
+            target_table || ':*'
+        ) THEN
             -- Archive the last version with its own commit
             OLD."systemTimeValidity" := tstzrange(lower(OLD."systemTimeValidity"), timestamp_now);
             EXECUTE format('INSERT INTO %I.%I SELECT ($1).*', target_schema || '_history', target_table) USING OLD;

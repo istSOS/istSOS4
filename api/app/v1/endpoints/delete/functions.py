@@ -24,7 +24,8 @@ async def set_commit(
         return
 
     if not commit_message:
-        await connection.execute("RESET ROLE;")
+        if current_user is not None:
+            await connection.execute("RESET ROLE;")
         raise BadRequest("No commit message provided")
 
     commit = {
@@ -35,15 +36,16 @@ async def set_commit(
 
     if current_user is not None:
         commit["user_id"] = current_user["id"]
-        commit_id = await insert_commit(connection, commit, "DELETE")
-        await connection.execute(
-            """
-            SELECT set_config('istsos.delete_commit_id', $1, true),
-                   set_config('istsos.delete_target', $2, true)
-            """,
-            str(commit_id),
-            f"{entity_name}:{entity_id}",
-        )
+
+    commit_id = await insert_commit(connection, commit, "DELETE")
+    await connection.execute(
+        """
+        SELECT set_config('istsos.delete_commit_id', $1, true),
+               set_config('istsos.delete_target', $2, true)
+        """,
+        str(commit_id),
+        f"{entity_name}:{entity_id}",
+    )
 
 
 async def delete_entity(connection, entity_name, entity_id, obs=False):

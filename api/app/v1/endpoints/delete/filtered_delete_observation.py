@@ -16,11 +16,12 @@ from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.sta2rest import sta2rest
 from app.v1.endpoints.error_response import error_response
+from app.v1.endpoints.exceptions import BadRequest
 from app.v1.endpoints.functions import set_role, update_datastream_observedArea
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
 
-from .functions import update_datastream_phenomenon_time_from_foi
+from .functions import set_commit, update_datastream_phenomenon_time_from_foi
 
 v1 = APIRouter()
 
@@ -86,6 +87,11 @@ async def delete_observations_filtered(
             if current_user is not None:
                 await set_role(connection, current_user)
 
+            if (VERSIONING or AUTHORIZATION) and not commit_message:
+                if current_user is not None:
+                    await connection.execute("RESET ROLE;")
+                raise BadRequest("No commit message provided")
+
             matched_ids = [
                 row["id"] for row in await connection.fetch(ids_query)
             ]
@@ -98,6 +104,14 @@ async def delete_observations_filtered(
                     status_code=status.HTTP_200_OK,
                     content={"deleted": 0},
                 )
+
+            await set_commit(
+                connection,
+                commit_message,
+                current_user,
+                "Observation",
+                "*",
+            )
 
             deleted_count = await delete_observations_by_ids(
                 connection, matched_ids
