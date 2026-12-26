@@ -23,6 +23,9 @@ from asyncpg.types import Range
 from dateutil import parser
 
 _USERNAME_RE = re.compile(r"^[a-zA-Z0-9_]{3,63}$")
+_EPSG_CRS_RE = re.compile(
+    r"^(?:urn:ogc:def:crs:)?epsg:(?:[^:]*:)?(\d+)$", re.IGNORECASE
+)
 
 # Entity name mapping to match the existing convention in create_entity
 ENTITY_URL_NAMES = {
@@ -388,12 +391,28 @@ def validate_required_keys(payload, required_keys):
 
 def validate_epsg(key):
     crs = key.get("crs")
-    if crs is not None:
-        epsg_code = int(crs["properties"].get("name").split(":")[1])
-        if epsg_code != EPSG:
-            raise ValueError(
-                f"Invalid EPSG code. Expected {EPSG}, got {epsg_code}"
-            )
+    if crs is None:
+        return
+    if not isinstance(crs, dict):
+        raise ValueError("Invalid CRS format: 'crs' must be an object")
+    properties = crs.get("properties")
+    if not isinstance(properties, dict):
+        raise ValueError(
+            "Invalid CRS format: missing or invalid 'properties'"
+        )
+    name = properties.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(
+            "Invalid CRS format: missing or invalid 'properties.name'"
+        )
+    match = _EPSG_CRS_RE.match(name.strip())
+    if not match:
+        raise ValueError(f"Invalid CRS name: {name!r}")
+    epsg_code = int(match.group(1))
+    if epsg_code != EPSG:
+        raise ValueError(
+            f"Invalid EPSG code. Expected {EPSG}, got {epsg_code}"
+        )
 
 
 def handle_associations(payload, keys):
