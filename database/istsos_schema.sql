@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS sensorthings."Datastream" (
     "name" VARCHAR(255) NOT NULL,
     "description" TEXT NOT NULL,
     "unitOfMeasurement" jsonb NOT NULL,
-    "observationType" VARCHAR(100) NOT NULL,
+    "observationType" TEXT NOT NULL,
     "observedArea" geometry,
     "phenomenonTime" tstzrange,
     "resultTime" tstzrange,

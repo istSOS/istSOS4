@@ -141,6 +141,34 @@ class TestCreate1MinimalEntities:
         assert "Datastream" in ds_url
 
     @pytest.mark.c02
+    def test_post_datastream_with_long_observation_type_uri(
+        self, client, unique_name, cleanup
+    ):
+        """Accept and return observation-type URI values longer than 100 characters."""
+        tag = unique_name("ds-long-observation-type")
+        tree = create_datastream_tree(client, unique_name, cleanup)
+        observation_type = (
+            "https://example.org/def/observationType/"
+            + "long-segment/" * 6
+            + "Measurement"
+        )
+        assert len(observation_type) > 100
+        payload = sample_data.minimal_datastream(
+            tag, tree["thing_id"], tree["sensor_id"], tree["op_id"]
+        )
+        payload["observationType"] = observation_type
+
+        resp = client.create("Datastreams", payload)
+
+        assert resp.status_code == 201, (
+            f"Expected 201, got {resp.status_code}: {resp.text[:300]}"
+        )
+        ds_url = client.location_of(resp)
+        cleanup(ds_url)
+        entity = client.nav(ds_url)
+        assert entity["observationType"] == observation_type
+
+    @pytest.mark.c02
     def test_post_observation(self, client, unique_name, cleanup):
         """req/create-update-delete/create-entity — POST minimal Observation."""
         tag = unique_name("obs")
