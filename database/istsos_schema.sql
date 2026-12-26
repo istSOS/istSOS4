@@ -198,6 +198,22 @@ CREATE TABLE IF NOT EXISTS sensorthings."FeaturesOfInterest" (
 
 SELECT UpdateGeometrySRID('sensorthings', 'FeaturesOfInterest', 'feature', current_setting('custom.epsg')::int);
 
+-- UpdateGeometrySRID creates XY columns. Only the two source geometries
+-- need Z storage. The derived observedArea is a horizontal footprint.
+DO $geometry$
+DECLARE
+    dimension text := current_setting('custom.geometry_dimension', true);
+    srid integer := current_setting('custom.epsg')::integer;
+BEGIN
+    IF dimension = '3' THEN
+        EXECUTE format('ALTER TABLE sensorthings."Location" ALTER COLUMN location TYPE geometry(GeometryZ,%s)', srid);
+        EXECUTE format('ALTER TABLE sensorthings."FeaturesOfInterest" ALTER COLUMN feature TYPE geometry(GeometryZ,%s)', srid);
+    ELSIF dimension NOT IN ('', '2') THEN
+        RAISE EXCEPTION 'GEOMETRY_DIMENSION must be 2, 3 or empty';
+    END IF;
+END
+$geometry$;
+
 CREATE OR REPLACE FUNCTION "@iot.selfLink"(sensorthings."FeaturesOfInterest") RETURNS text AS $$
     SELECT '/FeaturesOfInterest(' || $1.id || ')';
 $$ LANGUAGE SQL;

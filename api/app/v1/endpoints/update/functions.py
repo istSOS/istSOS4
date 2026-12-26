@@ -19,7 +19,7 @@ from app.utils.utils import (
     handle_associations,
     handle_datetime_fields,
     handle_result_field,
-    validate_epsg,
+    validate_geometry,
 )
 from app.v1.endpoints.exceptions import BadRequest, Forbidden
 from app.v1.endpoints.functions import get_observation_type, insert_commit
@@ -135,8 +135,8 @@ async def update_location_entity(
     location_id,
     payload,
 ):
-    if payload.get("location"):
-        validate_epsg(payload["location"])
+    if "location" in payload:
+        validate_geometry(payload["location"])
 
     if "Things" in payload:
         if isinstance(payload["Things"], dict):
@@ -386,8 +386,8 @@ async def update_datastream_entity(connection, datastream_id, payload):
 async def update_feature_of_interest_entity(
     connection, feature_of_interest_id, payload
 ):
-    if payload.get("feature"):
-        validate_epsg(payload["feature"])
+    if "feature" in payload:
+        validate_geometry(payload["feature"])
 
     await handle_nested_entities(
         connection,

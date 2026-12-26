@@ -17,6 +17,7 @@ services:
         -c custom.authorization=${AUTHORIZATION:-0}
         -c custom.duplicates=${DUPLICATES:-0}
         -c custom.epsg=${EPSG:-4326}
+        -c custom.geometry_dimension=${GEOMETRY_DIMENSION:-2}
         -c custom.user=${ISTSOS_ADMIN:-admin}
         -c custom.password=${ISTSOS_ADMIN_PASSWORD:-admin}
         -c log_statement="all"
@@ -62,6 +63,7 @@ services:
       PARTITION_CHUNK: ${PARTITION_CHUNK}
       REDIS: ${REDIS}
       EPSG: ${EPSG}
+      GEOMETRY_DIMENSION: "${GEOMETRY_DIMENSION:-}"
       AUTHORIZATION: ${AUTHORIZATION}
       SECRET_KEY: ${SECRET_KEY}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES}
@@ -147,6 +149,7 @@ services:
       LOG_INTERVAL_SECONDS: ${LOG_INTERVAL_SECONDS:-5}
       RANDOM_SEED: ${RANDOM_SEED:-}
       EPSG: ${EPSG}
+      GEOMETRY_DIMENSION: "${GEOMETRY_DIMENSION:-}"
       AUTHORIZATION: ${AUTHORIZATION}
       NETWORK: ${NETWORK}
       ST_AGGREGATE: ${ST_AGGREGATE}
