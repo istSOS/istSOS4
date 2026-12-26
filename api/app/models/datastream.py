@@ -41,7 +41,7 @@ class Datastream(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=False)
     unit_of_measurement = Column("unitOfMeasurement", JSON, nullable=False)
-    observation_type = Column("observationType", String(100), nullable=False)
+    observation_type = Column("observationType", Text, nullable=False)
     observed_area = Column("observedArea", Geometry)
     phenomenon_time = Column("phenomenonTime", TSTZRANGE)
     result_time = Column("resultTime", TSTZRANGE)

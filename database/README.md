@@ -10,6 +10,20 @@ You can enable or disable database versioning by setting the **VERSIONING** envi
 
 For more information about the database versioning, refer to the [Database Versioning Documentation](https://github.com/istSOS/istsos4/blob/traveltime/database/README_VERSIONING.md)
 
+### Upgrading an existing database
+
+The database image's initialization scripts only run when PostgreSQL creates a
+new data volume. Before upgrading an existing database, back it up and apply the
+schema migration from the repository root:
+
+```bash
+docker exec -i istsos4-database psql -v ON_ERROR_STOP=1 -U postgres -d istsos < database/migrate_datastream_observation_type.sql
+```
+
+Replace `istsos` with the configured `POSTGRES_DB` if it differs. The migration
+widens `Datastream.observationType` in both the current and version-history
+tables when versioning is enabled.
+
 ### Aggregation configurations
 
 The administrator `/Aggregations` API manages one configuration
