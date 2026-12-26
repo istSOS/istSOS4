@@ -95,7 +95,7 @@ async def update_datastream_observedArea(conn, datastream_id, feature_id=None):
                         WHERE o.featuresofinterest_id = foi.id AND o.datastream_id = $1
                     ),
                     aggregated_geometry AS (
-                        SELECT ST_ConvexHull(ST_Collect(feature)) AS agg_geom
+                        SELECT ST_ConvexHull(ST_Force2D(ST_Collect(feature))) AS agg_geom
                         FROM distinct_features
                     )
                     UPDATE sensorthings."Datastream"
@@ -127,7 +127,7 @@ async def update_datastream_observedArea(conn, datastream_id, feature_id=None):
                         WHERE o.featuresofinterest_id = foi.id AND o.datastream_id = $1 AND foi.id != $2
                     ),
                     aggregated_geometry AS (
-                        SELECT ST_ConvexHull(ST_Collect(feature)) AS agg_geom
+                        SELECT ST_ConvexHull(ST_Force2D(ST_Collect(feature))) AS agg_geom
                         FROM distinct_features
                     )
                     UPDATE sensorthings."Datastream"

@@ -22,7 +22,7 @@ from app.utils.utils import (
     check_missing_properties,
     handle_datetime_fields,
     handle_result_field,
-    validate_epsg,
+    validate_geometry,
 )
 from app.v1.endpoints.exceptions import BadRequest, Forbidden
 from app.v1.endpoints.functions import (
@@ -119,11 +119,11 @@ async def insert_location_entity(connection, payload, commit_id):
         new_thing = False
         things = []
 
-        if payload.get("location"):
+        if "location" in payload:
             payload["location"] = normalize_geojson_geometry(
                 payload["location"]
             )
-            validate_epsg(payload["location"])
+            validate_geometry(payload["location"])
 
         for thing in payload.get("Things", []):
             thing_id = thing.get("@iot.id")
@@ -407,10 +407,10 @@ async def insert_feature_of_interest_entity(
         observations = payload.pop("Observations", [])
 
         feature = payload.get("feature")
-        if feature:
+        if "feature" in payload:
             feature = normalize_geojson_geometry(feature)
             payload["feature"] = feature
-            validate_epsg(feature)
+            validate_geometry(feature)
 
         if commit_id is not None:
             payload["commit_id"] = commit_id
@@ -734,7 +734,7 @@ async def update_datastream_observedArea(conn, datastream_id, foi_id):
                     ST_Collect(
                         "observedArea",
                         (
-                            SELECT "feature"
+                            SELECT ST_Force2D("feature")
                             FROM sensorthings."FeaturesOfInterest"
                             WHERE id = $1
                         )
@@ -749,7 +749,7 @@ async def update_datastream_observedArea(conn, datastream_id, foi_id):
                     ST_Collect(
                         "observedArea",
                         (
-                            SELECT "feature"
+                            SELECT ST_Force2D("feature")
                             FROM sensorthings."FeaturesOfInterest"
                             WHERE id = $1
                         )

@@ -47,6 +47,10 @@ date = datetime.fromisoformat(
 )
 chunk = isodate.parse_duration(os.getenv("CHUNK_INTERVAL", "P1Y"))
 epsg = int(os.getenv("EPSG", 4326))
+# Synthetic stations use a zero elevation only when XYZ is requested.
+point_format = (
+    "POINT Z ({} {} 0)" if os.getenv("GEOMETRY_DIMENSION") == "3" else "POINT({} {})"
+)
 center_lat = float(os.getenv("CENTER_LAT", 45.8693))
 center_lon = float(os.getenv("CENTER_LON", 8.9770))
 spread_deg = float(os.getenv("SPREAD_DEG", 0.05))
@@ -209,7 +213,7 @@ async def generate_locations(conn, commit_id):
 
         description = f"location {i}"
         name = f"location_name_{i}"
-        location = f"SRID={epsg};POINT({lon} {lat})"
+        location = f"SRID={epsg};{point_format.format(lon, lat)}"
         encodingType = "application/geo+json"
         if commit_id is not None:
             locations.append(
@@ -481,7 +485,7 @@ async def generate_featuresofinterest(conn, commit_id):
         description = f"featuresofinterest {i}"
         name = f"featuresofinterest_name_{i}"
         encodingType = "application/geo+json"
-        feature = f"SRID={epsg};POINT({lon} {lat})"
+        feature = f"SRID={epsg};{point_format.format(lon, lat)}"
         if commit_id is not None:
             featuresofinterest.append(
                 (description, name, encodingType, feature, commit_id)
@@ -726,7 +730,7 @@ async def update_datastream_observed_area(conn, datastream_id, feature_ids):
         f'''
         UPDATE sensorthings."Datastream"
         SET "observedArea" = (
-            SELECT {aggregate}(ST_Collect(feature))
+            SELECT {aggregate}(ST_Force2D(ST_Collect(feature)))
             FROM sensorthings."FeaturesOfInterest" WHERE id = ANY($1::bigint[])
         )
         WHERE id = $2

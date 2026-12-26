@@ -17,7 +17,7 @@ import logging
 from contextlib import asynccontextmanager
 
 import asyncpg
-from app import HOSTNAME, POSTGRES_PORT_WRITE, SUBPATH, VERSION
+from app import GEOMETRY_DIMENSION, HOSTNAME, POSTGRES_PORT_WRITE, SUBPATH, VERSION
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.settings import serverSettings, tables
 from app.v1 import api
@@ -32,7 +32,24 @@ async def initialize_pool():
 
     while True:
         try:
-            await get_pool()
+            pool = await get_pool()
+            if GEOMETRY_DIMENSION is not None:
+                matching = await pool.fetchval(
+                    """
+                    SELECT count(*) FROM geometry_columns
+                    WHERE f_table_schema = 'sensorthings'
+                      AND (f_table_name, f_geometry_column) IN (
+                          ('Location', 'location'), ('FeaturesOfInterest', 'feature')
+                      )
+                      AND coord_dimension = $1
+                    """,
+                    GEOMETRY_DIMENSION,
+                )
+                if matching != 2:
+                    raise ValueError(
+                        "GEOMETRY_DIMENSION does not match the database. "
+                        "Migrate the geometry columns or initialize a new database."
+                    )
             if POSTGRES_PORT_WRITE:
                 await get_pool_w()
             break

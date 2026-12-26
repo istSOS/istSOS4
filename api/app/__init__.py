@@ -34,6 +34,17 @@ TOP_VALUE = int(os.getenv("TOP_VALUE", 100))
 PARTITION_CHUNK = int(os.getenv("PARTITION_CHUNK", 10000))
 REDIS = int(os.getenv("REDIS", "0"), 0)
 EPSG = int(os.getenv("EPSG", 4326))
+
+
+def parse_geometry_dimension(value):
+    if value in (None, ""):
+        return None
+    if value not in ("2", "3"):
+        raise ValueError("GEOMETRY_DIMENSION must be 2, 3 or empty")
+    return int(value)
+
+
+GEOMETRY_DIMENSION = parse_geometry_dimension(os.getenv("GEOMETRY_DIMENSION"))
 ST_AGGREGATE = os.getenv("ST_AGGREGATE", "CONVEX_HULL")
 AUTHORIZATION = int(os.getenv("AUTHORIZATION", 0))
 SECRET_KEY = os.getenv("SECRET_KEY")

@@ -17,7 +17,7 @@ import math
 import re
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
-from app import EPSG, HOSTNAME, SUBPATH, TOP_VALUE, VERSION
+from app import EPSG, GEOMETRY_DIMENSION, HOSTNAME, SUBPATH, TOP_VALUE, VERSION
 from app.v1.endpoints.exceptions import BadRequest
 from asyncpg.types import Range
 from dateutil import parser
@@ -384,6 +384,52 @@ def validate_required_keys(payload, required_keys):
     if missing:
         # conformance: uniform validation errors raise ValueError (not bare Exception)
         raise ValueError(f"Missing required fields: {', '.join(missing)}")
+
+
+def validate_geometry_dimension(geometry, dimension):
+    """Check each position before PostGIS can normalize mixed dimensions."""
+    if not isinstance(geometry, dict):
+        raise ValueError("Expected a GeoJSON geometry")
+
+    kind = geometry.get("type")
+    if kind == "GeometryCollection":
+        members = geometry.get("geometries")
+        if not isinstance(members, list):
+            raise ValueError("Expected a list of geometries")
+        for member in members:
+            validate_geometry_dimension(member, dimension)
+        return
+
+    depths = {
+        "Point": 0,
+        "LineString": 1,
+        "MultiPoint": 1,
+        "Polygon": 2,
+        "MultiLineString": 2,
+        "MultiPolygon": 3,
+    }
+    if not isinstance(kind, str) or kind not in depths:
+        raise ValueError("Unknown GeoJSON geometry type")
+
+    def check_positions(coords, depth):
+        if not isinstance(coords, list) or not coords:
+            raise ValueError(f"Expected coordinates for {kind}")
+        if depth:
+            for child in coords:
+                check_positions(child, depth - 1)
+        elif len(coords) != dimension or not all(
+            type(value) in (int, float) for value in coords
+        ):
+            raise ValueError(f"Expected {dimension}D numeric coordinates for {kind}")
+
+    check_positions(geometry.get("coordinates"), depths[kind])
+
+
+def validate_geometry(geometry):
+    if GEOMETRY_DIMENSION is not None:
+        validate_geometry_dimension(geometry, GEOMETRY_DIMENSION)
+    if geometry:
+        validate_epsg(geometry)
 
 
 def validate_epsg(key):
