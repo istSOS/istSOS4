@@ -100,6 +100,19 @@ def test_geo_distance_self_zero(client, seed):
     ) == [seed.location_id]
 
 
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        f"geo.distance({FAR},location) gt 1",
+        "geo.distance(location,location) eq 0",
+        f"geo.distance({FAR},{SEED_PT}) gt 1",
+    ],
+)
+def test_geo_distance_point_arguments(client, seed, predicate):
+    """req/request-data/built-in-query-functions -- either Point can be a literal or a property."""
+    assert ids_of(loc_predicate(client, seed, predicate)) == [seed.location_id]
+
+
 def test_geo_length_point_is_zero(client, seed):
     """req/request-data/built-in-query-functions -- geo.length of a Point property is 0."""
     assert ids_of(
