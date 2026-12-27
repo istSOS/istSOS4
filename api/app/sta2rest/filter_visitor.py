@@ -757,14 +757,10 @@ class FilterVisitor(visitor.NodeVisitor):
     ####################################################################################
 
     def func_geodistance(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Distance(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first), self.geo_argument(second)
         )
 
     def geo_argument(self, arg: ast._Node):
