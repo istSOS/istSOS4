@@ -14,7 +14,7 @@
 
 from app import AUTHORIZATION, POSTGRES_PORT_WRITE, VERSIONING
 from app.db.asyncpg_db import get_pool, get_pool_w
-from app.utils.utils import validate_payload_keys
+from app.utils.utils import require_json_content_type, validate_payload_keys
 from app.v1.endpoints.functions import set_role
 from asyncpg.exceptions import InsufficientPrivilegeError, UniqueViolationError
 from fastapi import APIRouter, Body, Depends, Header, Request, status
@@ -155,11 +155,7 @@ async def create_staplus_entity(
     duplicate_message,
 ):
     try:
-        if (
-            "content-type" not in request.headers
-            or request.headers["content-type"] != "application/json"
-        ):
-            raise Exception("Only content-type application/json is supported.")
+        require_json_content_type(request)
 
         validate_payload_keys(payload, allowed_keys)
 
