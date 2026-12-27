@@ -65,73 +65,79 @@ async def update_user(
             raise BadRequest("User not provided")
 
         async with pgpool.acquire() as connection:
-            async with connection.transaction():
-                if current_user is not None:
-                    if current_user["role"] != "administrator":
-                        raise InsufficientPrivilegeError
-
-                    await set_role(connection, current_user)
-
-                query = """
-                    SELECT username, role FROM sensorthings."User"
-                    WHERE username = $1;
-                """
-                result = await connection.fetchrow(query, user)
-
-                if not result:
-                    return JSONResponse(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        content={"message": "User not found."},
-                    )
-
-                if not payload:
+            role_set = False
+            try:
+                async with connection.transaction():
                     if current_user is not None:
-                        await connection.execute("RESET ROLE;")
-                    return Response(status_code=status.HTTP_200_OK)
+                        if current_user["role"] != "administrator":
+                            raise InsufficientPrivilegeError
 
-                validate_payload_keys(payload, ALLOWED_KEYS)
+                        await set_role(connection, current_user)
+                        role_set = True
 
-                previous_role = result["role"]
-                if "role" in payload:
-                    payload["role"] = validate_rbac_role(payload["role"])
+                    query = """
+                        SELECT username, role FROM sensorthings."User"
+                        WHERE username = $1;
+                    """
+                    result = await connection.fetchrow(query, user)
 
-                payload = {
-                    key: (
-                        json.dumps(value) if isinstance(value, dict) else value
+                    if not result:
+                        return JSONResponse(
+                            status_code=status.HTTP_404_NOT_FOUND,
+                            content={"message": "User not found."},
+                        )
+
+                    if not payload:
+                        return Response(status_code=status.HTTP_200_OK)
+
+                    validate_payload_keys(payload, ALLOWED_KEYS)
+
+                    previous_role = result["role"]
+                    if "role" in payload:
+                        payload["role"] = validate_rbac_role(payload["role"])
+
+                    payload = {
+                        key: (
+                            json.dumps(value)
+                            if isinstance(value, dict)
+                            else value
+                        )
+                        for key, value in payload.items()
+                    }
+
+                    set_clause = ", ".join(
+                        [
+                            f'"{key}" = ${i + 2}'
+                            for i, key in enumerate(payload)
+                        ]
                     )
-                    for key, value in payload.items()
-                }
 
-                set_clause = ", ".join(
-                    [f'"{key}" = ${i + 2}' for i, key in enumerate(payload)]
-                )
+                    query = f"""
+                        UPDATE sensorthings."User"
+                        SET {set_clause}
+                        WHERE username = $1;
+                    """
+                    await connection.execute(query, user, *payload.values())
 
-                query = f"""
-                    UPDATE sensorthings."User"
-                    SET {set_clause}
-                    WHERE username = $1;
-                """
-                await connection.execute(query, user, *payload.values())
+                    if "role" in payload and payload["role"] != previous_role:
+                        previous_db_role = get_db_role_for_rbac(previous_role)
+                        new_db_role = get_db_role_for_rbac(payload["role"])
 
-                if "role" in payload and payload["role"] != previous_role:
-                    previous_db_role = get_db_role_for_rbac(previous_role)
-                    new_db_role = get_db_role_for_rbac(payload["role"])
-
-                    if previous_db_role != new_db_role:
-                        await connection.execute(
-                            "REVOKE {} FROM {};".format(
-                                pg_quote_ident(previous_db_role),
-                                pg_quote_ident(user),
+                        if previous_db_role != new_db_role:
+                            await connection.execute(
+                                "REVOKE {} FROM {};".format(
+                                    pg_quote_ident(previous_db_role),
+                                    pg_quote_ident(user),
+                                )
                             )
-                        )
-                        await connection.execute(
-                            "GRANT {} TO {};".format(
-                                pg_quote_ident(new_db_role),
-                                pg_quote_ident(user),
+                            await connection.execute(
+                                "GRANT {} TO {};".format(
+                                    pg_quote_ident(new_db_role),
+                                    pg_quote_ident(user),
+                                )
                             )
-                        )
-
-                if current_user is not None:
+            finally:
+                if role_set:
                     await connection.execute("RESET ROLE;")
 
         return Response(status_code=status.HTTP_200_OK)

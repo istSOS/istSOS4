@@ -66,52 +66,57 @@ async def delete_user(
             )
 
         async with pool.acquire() as connection:
-            async with connection.transaction():
-                if current_user is not None:
-                    if current_user["role"] != "administrator":
-                        raise InsufficientPrivilegeError
+            role_set = False
+            try:
+                async with connection.transaction():
+                    if current_user is not None:
+                        if current_user["role"] != "administrator":
+                            raise InsufficientPrivilegeError
 
-                    if user == current_user["username"]:
+                        if user == current_user["username"]:
+                            return JSONResponse(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                content={
+                                    "message": "Cannot delete your own user account"
+                                },
+                            )
+
+                        await set_role(connection, current_user)
+                        role_set = True
+
+                    # Check if the user exists before attempting deletion
+                    query = """
+                        SELECT 1 FROM sensorthings."User"
+                        WHERE username = $1;
+                    """
+                    exists = await connection.fetchrow(query, user)
+
+                    if not exists:
                         return JSONResponse(
-                            status_code=status.HTTP_400_BAD_REQUEST,
+                            status_code=status.HTTP_404_NOT_FOUND,
                             content={
-                                "message": "Cannot delete your own user account"
+                                "code": 404,
+                                "type": "error",
+                                "message": "User not found",
                             },
                         )
 
-                    await set_role(connection, current_user)
+                    query = """
+                        DELETE FROM sensorthings."User"
+                        WHERE username = $1;
+                    """
+                    await connection.execute(query, user)
 
-                # Check if the user exists before attempting deletion
-                query = """
-                    SELECT 1 FROM sensorthings."User"
-                    WHERE username = $1;
-                """
-                exists = await connection.fetchrow(query, user)
+                    query = """
+                        SELECT sensorthings.remove_user_from_policy($1);         
+                    """
+                    await connection.execute(query, user)
 
-                if not exists:
-                    return JSONResponse(
-                        status_code=status.HTTP_404_NOT_FOUND,
-                        content={
-                            "code": 404,
-                            "type": "error",
-                            "message": "User not found",
-                        },
+                    await connection.execute(
+                        f"DROP ROLE {pg_quote_ident(user)};"
                     )
-
-                query = """
-                    DELETE FROM sensorthings."User"
-                    WHERE username = $1;
-                """
-                await connection.execute(query, user)
-
-                query = """
-                    SELECT sensorthings.remove_user_from_policy($1);         
-                """
-                await connection.execute(query, user)
-
-                await connection.execute(f"DROP ROLE {pg_quote_ident(user)};")
-
-                if current_user is not None:
+            finally:
+                if role_set:
                     await connection.execute("RESET ROLE;")
 
         return Response(status_code=status.HTTP_200_OK)
