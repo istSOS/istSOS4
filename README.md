@@ -57,6 +57,20 @@ docker exec -i istsos4-database sh -c '
 
 Access the SensorThings API at: http://127.0.0.1:8018/istsos4/v1.1
 
+## Container health checks
+
+The API exposes two root-level health endpoints, outside the versioned
+SensorThings API path:
+
+- `/health/live` returns `200` while the API process is responsive and does not
+  depend on the database.
+- `/health/ready` returns `200` when the configured database connection(s) can
+  execute a query, or `503` when they are unavailable.
+
+Both Docker Compose files use the readiness endpoint for the API container
+healthcheck. Dependent services wait for the API to become healthy before
+starting.
+
 ## Reference
 
 For more information about the database and how populate it with synthetic data, refer to the [Database Documentation](https://github.com/istSOS/istsos4/blob/traveltime/database/README.md)
