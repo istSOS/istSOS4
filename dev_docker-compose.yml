@@ -73,6 +73,12 @@ services:
     command: uvicorn --reload --host 0.0.0.0 --port 5000 app.main:app
     ports:
       - ${EXTERNAL_PORT}:5000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health/ready', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
     volumes:
       - ./api/app:/code/app
     working_dir: /code
@@ -88,7 +94,7 @@ services:
       database:
         condition: service_started
       api:
-        condition: service_started
+        condition: service_healthy
     environment:
       AGGREGATION_API_URL: http://api:5000${SUBPATH}${VERSION}
       AGGREGATION_API_AUTH: ${AUTHORIZATION:-0}
@@ -167,7 +173,8 @@ services:
     restart: always
     container_name: istsos4-qc
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     environment:
       ENABLED: ${QC_ENABLED:-0}
       ISTSOS4_URL: http://api:5000${SUBPATH}${VERSION}

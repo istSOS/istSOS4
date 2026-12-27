@@ -21,7 +21,7 @@ from app import HOSTNAME, POSTGRES_PORT_WRITE, SUBPATH, VERSION
 from app.db.asyncpg_db import get_pool, get_pool_w
 from app.settings import serverSettings, tables
 from app.v1 import api
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +71,36 @@ app = FastAPI(
         }
     ],
 )
+
+
+@app.get("/health/live", include_in_schema=False)
+async def liveness():
+    return {"status": "ok"}
+
+
+async def _check_pool(pool: asyncpg.Pool) -> None:
+    async with pool.acquire() as connection:
+        await connection.fetchval("SELECT 1")
+
+
+@app.get("/health/ready", include_in_schema=False)
+async def readiness():
+    try:
+        await _check_pool(await get_pool())
+        if POSTGRES_PORT_WRITE:
+            await _check_pool(await get_pool_w())
+    except (
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        OSError,
+        asyncio.TimeoutError,
+    ) as error:
+        logger.warning("Database readiness check failed: %s", error)
+        raise HTTPException(
+            status_code=503, detail="Database unavailable"
+        ) from error
+
+    return {"status": "ok"}
 
 
 def __handle_root():
