@@ -34,6 +34,7 @@ TOP_VALUE = int(os.getenv("TOP_VALUE", 100))
 PARTITION_CHUNK = int(os.getenv("PARTITION_CHUNK", 10000))
 REDIS = int(os.getenv("REDIS", "0"), 0)
 EPSG = int(os.getenv("EPSG", 4326))
+GEOMETRY_DIMENSION = int(os.getenv("GEOMETRY_DIMENSION", 0))
 ST_AGGREGATE = os.getenv("ST_AGGREGATE", "CONVEX_HULL")
 AUTHORIZATION = int(os.getenv("AUTHORIZATION", 0))
 SECRET_KEY = os.getenv("SECRET_KEY")
@@ -41,7 +42,10 @@ ALGORITHM = os.getenv("ALGORITHM", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", 5))
 ANONYMOUS_VIEWER = int(os.getenv("ANONYMOUS_VIEWER", 0))
 NETWORK = int(os.getenv("NETWORK", 0))
+AGGREGATION = int(os.getenv("AGGREGATION", 0))
 
 if AUTHORIZATION and SECRET_KEY is None:
     raise ValueError("SECRET_KEY must be set when AUTHORIZATION is enabled")
-AGGREGATION = int(os.getenv("AGGREGATION", 0))
+
+if GEOMETRY_DIMENSION not in (0, 2, 3):
+    raise ValueError("GEOMETRY_DIMENSION must be 0, 2 or 3")

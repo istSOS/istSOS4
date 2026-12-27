@@ -198,6 +198,28 @@ CREATE TABLE IF NOT EXISTS sensorthings."FeaturesOfInterest" (
 
 SELECT UpdateGeometrySRID('sensorthings', 'FeaturesOfInterest', 'feature', current_setting('custom.epsg')::int);
 
+DO $$
+DECLARE
+    dimension text := COALESCE(current_setting('custom.geometry_dimension', true), '0');
+BEGIN
+    IF dimension NOT IN ('0', '2', '3') THEN
+        RAISE EXCEPTION 'custom.geometry_dimension must be 0, 2 or 3, got %', dimension;
+    END IF;
+
+    -- UpdateGeometrySRID leaves the columns as 2D geometry(Geometry, epsg), so 3D
+    -- geometries are only accepted once the columns are declared with a Z dimension.
+    IF dimension = '3' THEN
+        EXECUTE format(
+            'ALTER TABLE sensorthings."Location" ALTER COLUMN "location" TYPE geometry(GeometryZ, %s)',
+            current_setting('custom.epsg')::int
+        );
+        EXECUTE format(
+            'ALTER TABLE sensorthings."FeaturesOfInterest" ALTER COLUMN "feature" TYPE geometry(GeometryZ, %s)',
+            current_setting('custom.epsg')::int
+        );
+    END IF;
+END $$;
+
 CREATE OR REPLACE FUNCTION "@iot.selfLink"(sensorthings."FeaturesOfInterest") RETURNS text AS $$
     SELECT '/FeaturesOfInterest(' || $1.id || ')';
 $$ LANGUAGE SQL;
