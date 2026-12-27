@@ -23,6 +23,7 @@ from app.utils.utils import (
     handle_datetime_fields,
     handle_result_field,
     validate_epsg,
+    validate_geometry_dimension,
 )
 from app.v1.endpoints.exceptions import BadRequest, Forbidden
 from app.v1.endpoints.functions import (
@@ -124,6 +125,7 @@ async def insert_location_entity(connection, payload, commit_id):
                 payload["location"]
             )
             validate_epsg(payload["location"])
+            validate_geometry_dimension(payload["location"])
 
         for thing in payload.get("Things", []):
             thing_id = thing.get("@iot.id")
@@ -411,6 +413,7 @@ async def insert_feature_of_interest_entity(
             feature = normalize_geojson_geometry(feature)
             payload["feature"] = feature
             validate_epsg(feature)
+            validate_geometry_dimension(feature)
 
         if commit_id is not None:
             payload["commit_id"] = commit_id

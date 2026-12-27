@@ -17,7 +17,14 @@ import math
 import re
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
 
-from app import EPSG, HOSTNAME, SUBPATH, TOP_VALUE, VERSION
+from app import (
+    EPSG,
+    GEOMETRY_DIMENSION,
+    HOSTNAME,
+    SUBPATH,
+    TOP_VALUE,
+    VERSION,
+)
 from app.v1.endpoints.exceptions import BadRequest
 from asyncpg.types import Range
 from dateutil import parser
@@ -393,6 +400,36 @@ def validate_epsg(key):
         if epsg_code != EPSG:
             raise ValueError(
                 f"Invalid EPSG code. Expected {EPSG}, got {epsg_code}"
+            )
+
+
+def _coordinate_dimensions(geometry):
+    if isinstance(geometry, dict):
+        if geometry.get("type") == "Feature":
+            yield from _coordinate_dimensions(geometry.get("geometry"))
+        elif geometry.get("type") == "GeometryCollection":
+            for item in geometry.get("geometries", []):
+                yield from _coordinate_dimensions(item)
+        else:
+            yield from _coordinate_dimensions(geometry.get("coordinates"))
+    elif isinstance(geometry, list):
+        if geometry and all(
+            isinstance(value, (int, float)) for value in geometry
+        ):
+            yield len(geometry)
+        else:
+            for item in geometry:
+                yield from _coordinate_dimensions(item)
+
+
+def validate_geometry_dimension(geometry):
+    if not GEOMETRY_DIMENSION:
+        return
+    for dimension in _coordinate_dimensions(geometry):
+        if dimension != GEOMETRY_DIMENSION:
+            raise ValueError(
+                "Invalid geometry dimension. Expected "
+                f"{GEOMETRY_DIMENSION}D coordinates, got {dimension}D"
             )
 
 
