@@ -770,138 +770,100 @@ class FilterVisitor(visitor.NodeVisitor):
     def geo_argument(self, arg: ast._Node):
         """Resolve a geospatial-function argument to a column or geometry.
 
-        conformance: req/request-data/built-in-query-functions — a geo.* function
-        argument may be a geometry PROPERTY (ast.Identifier -> mapped column) or
-        an inline geography LITERAL (ast.Geography -> WKT geometry). The literal
-        form (e.g. geo.length(geography'LINESTRING(...)'), the Table 23 example)
-        previously crashed with "'Geography' object has no attribute 'name'"
-        because only the property form was handled.
+        conformance: req/request-data/built-in-query-functions — any geo.* or
+        st_* argument may be a geometry PROPERTY (ast.Identifier), a navigation
+        path (ast.Attribute, e.g. Locations/location), or an inline geography
+        LITERAL (ast.Geography -> WKT geometry).
         """
         if isinstance(arg, ast.Geography):
             return WKTElement(arg.val, srid=EPSG)
-        if isinstance(arg, ast.Identifier):
-            return getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(arg.name, arg.name),
-            )
         return self.visit(arg)
 
     def func_geolength(self, field: ast._Node) -> functions.Function:
         return functions.func.ST_Length(self.geo_argument(field))
 
     def func_geointersects(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Intersects(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_equals(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Equals(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_disjoint(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Disjoint(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_touches(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Touches(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_within(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Within(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_overlaps(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Overlaps(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_crosses(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Crosses(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_intersects(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Intersects(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_contains(
-        self, field: ast.Identifier, geography: ast.Geography
+        self, first: ast._Node, second: ast._Node
     ) -> functions.Function:
         return functions.func.ST_Contains(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
+            self.geo_argument(first),
+            self.geo_argument(second),
         )
 
     def func_st_relate(
         self,
-        field: ast.Identifier,
-        geography: ast.Geography,
+        first: ast._Node,
+        second: ast._Node,
         intersectionMatrixPattern: Optional[ast._Node] = None,
     ) -> functions.Function:
-        return functions.func.ST_Relate(
-            getattr(
-                globals()[self.root_model],
-                SELECT_MAPPING.get(field.name, field.name),
-            ),
-            WKTElement(geography.val, srid=EPSG),
-            self.visit(intersectionMatrixPattern),
-        )
+        args = [self.geo_argument(first), self.geo_argument(second)]
+        if intersectionMatrixPattern is not None:
+            args.append(self.visit(intersectionMatrixPattern))
+        return functions.func.ST_Relate(*args)
 
     @staticmethod
     def handle_observation_result(entity, operator, value, left=False):
