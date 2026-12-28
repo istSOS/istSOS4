@@ -256,3 +256,148 @@ def test_st_equals_feature_positive(client, seed):
     assert ids_of(
         foi_predicate(client, seed, f"st_equals(feature,{SEED_PT})")
     ) == [fid]
+
+
+# ===========================================================================
+# Flexible geometry arguments: literal-first, property/literal pairs,
+# navigation paths, 2-arg st_relate, and unknown-field error handling
+# ===========================================================================
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        f"st_contains({CONT},location)",
+        f"geo.intersects({CONT},location)",
+        f"st_intersects({CONT},location)",
+        f"st_equals({SEED_PT},location)",
+        f"st_disjoint({DISJ},location)",
+        f"st_within({SEED_PT},location)",
+        f"st_relate({SEED_PT},location,'T********')",
+    ],
+)
+def test_spatial_literal_first_positive(client, seed, predicate):
+    """req/request-data/built-in-query-functions -- spatial predicates accept a
+    geography literal as first argument and a geometry property as second."""
+    assert ids_of(loc_predicate(client, seed, predicate)) == [seed.location_id]
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        f"st_contains({DISJ},location)",
+        f"st_touches({CONT},location)",
+        f"st_overlaps({CONT},location)",
+        f"st_crosses({CONT},location)",
+    ],
+)
+def test_spatial_literal_first_negative(client, seed, predicate):
+    """req/request-data/built-in-query-functions -- literal-first spatial predicates
+    return empty when geometrically false."""
+    assert values(loc_predicate(client, seed, predicate)) == []
+
+
+@pytest.mark.parametrize(
+    "predicate",
+    [
+        "st_equals(location,location)",
+        f"st_within({SEED_PT},{CONT})",
+    ],
+)
+def test_spatial_property_pair_and_literal_pair(client, seed, predicate):
+    """req/request-data/built-in-query-functions -- spatial predicates accept two
+    geometry properties or two inline geography literals."""
+    assert ids_of(loc_predicate(client, seed, predicate)) == [seed.location_id]
+
+
+def test_st_relate_two_argument_de9im(client, seed):
+    """req/request-data/built-in-query-functions -- 2-argument st_relate returns
+    the DE-9IM matrix string rather than failing with a missing pattern."""
+    assert ids_of(
+        loc_predicate(
+            client, seed, f"st_relate(location,{SEED_PT}) eq '0FFFFFFF2'"
+        )
+    ) == [seed.location_id]
+    assert (
+        values(
+            loc_predicate(
+                client, seed, f"st_relate(location,{FAR}) eq '0FFFFFFF2'"
+            )
+        )
+        == []
+    )
+
+
+def test_spatial_navigation_path_thing_locations(client, seed):
+    """req/request-data/built-in-query-functions -- spatial predicates resolve
+    related-entity navigation paths such as Locations/location on Things."""
+    scope = f"id eq {format_id(seed.thing_id)}"
+    assert ids_of(
+        fetch(
+            client,
+            "Things",
+            {"$filter": f"{scope} and st_within(Locations/location,{CONT})"},
+        )
+    ) == [seed.thing_id]
+    assert ids_of(
+        fetch(
+            client,
+            "Things",
+            {"$filter": f"{scope} and st_contains({CONT},Locations/location)"},
+        )
+    ) == [seed.thing_id]
+    assert (
+        values(
+            fetch(
+                client,
+                "Things",
+                {
+                    "$filter": f"{scope} and st_within(Locations/location,{DISJ})"
+                },
+            )
+        )
+        == []
+    )
+
+
+def test_spatial_navigation_path_observation_foi(client, seed):
+    """req/request-data/built-in-query-functions -- spatial predicates resolve
+    FeatureOfInterest/feature on Observations."""
+    fid = seed.foi_ids[0]
+    scope = f"FeatureOfInterest/@iot.id eq {format_id(fid)}"
+    matched = ids_of(
+        fetch(
+            client,
+            "Observations",
+            {
+                "$filter": (
+                    f"{scope} and st_intersects(FeatureOfInterest/feature,{CONT})"
+                )
+            },
+        )
+    )
+    assert set(seed.all_observation_ids).issubset(set(matched))
+    assert (
+        values(
+            fetch(
+                client,
+                "Observations",
+                {
+                    "$filter": (
+                        f"{scope} and st_intersects(FeatureOfInterest/feature,{DISJ})"
+                    )
+                },
+            )
+        )
+        == []
+    )
+
+
+def test_spatial_unknown_field_returns_clean_400(client, seed):
+    """Unknown property names in spatial functions return 400 InvalidFieldException
+    rather than leaking a raw model AttributeError."""
+    r = client.get(
+        "Locations",
+        params={"$filter": f"st_within(nonexistent,{CONT})"},
+    )
+    assert r.status_code == 400
+    assert "Invalid field" in r.text
+    assert "type object" not in r.text
