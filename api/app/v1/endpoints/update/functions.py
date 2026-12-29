@@ -130,6 +130,52 @@ async def update_entity(
     return updated
 
 
+def _extract_relation_ids(items, entity_label):
+    if isinstance(items, dict):
+        items = [items]
+    if not isinstance(items, list):
+        raise ValueError(
+            f"Invalid format: Expected a list of {entity_label} references with '@iot.id'."
+        )
+
+    relation_ids = []
+    for item in items:
+        if not isinstance(item, dict) or list(item.keys()) != ["@iot.id"]:
+            raise ValueError(
+                f"Invalid format: Each {entity_label} should be a dictionary "
+                "with a single key '@iot.id'."
+            )
+        iot_id = item["@iot.id"]
+        if not isinstance(iot_id, int) or isinstance(iot_id, bool):
+            raise ValueError(
+                f"Invalid format: Each {entity_label} '@iot.id' must be an integer."
+            )
+        relation_ids.append(iot_id)
+
+    return list(dict.fromkeys(relation_ids))
+
+
+async def _insert_historical_location(connection, thing_id, commit_id=None):
+    if commit_id:
+        return await connection.fetchval(
+            """
+                INSERT INTO sensorthings."HistoricalLocation" ("thing_id", "commit_id")
+                VALUES ($1, $2)
+                RETURNING id;
+            """,
+            thing_id,
+            commit_id,
+        )
+    return await connection.fetchval(
+        """
+            INSERT INTO sensorthings."HistoricalLocation" ("thing_id")
+            VALUES ($1)
+            RETURNING id;
+        """,
+        thing_id,
+    )
+
+
 async def update_location_entity(
     connection,
     location_id,
@@ -139,54 +185,27 @@ async def update_location_entity(
         validate_epsg(payload["location"])
 
     if "Things" in payload:
-        if isinstance(payload["Things"], dict):
-            payload["Things"] = [payload["Things"]]
-        for thing in payload["Things"]:
-            if not isinstance(thing, dict) or list(thing.keys()) != [
-                "@iot.id"
-            ]:
-                raise ValueError(
-                    "Invalid format: Each thing should be a dictionary with a single key '@iot.id'."
-                )
-            thing_id = thing["@iot.id"]
-            check = await connection.fetchval(
+        thing_ids = _extract_relation_ids(payload["Things"], "thing")
+        await connection.execute(
+            """
+                DELETE FROM sensorthings."Thing_Location"
+                WHERE location_id = $1;
+            """,
+            location_id,
+        )
+        for thing_id in thing_ids:
+            await connection.execute(
                 """
-                    UPDATE sensorthings."Thing_Location"
-                    SET thing_id = $1
-                    WHERE location_id = $2;
+                    INSERT INTO sensorthings."Thing_Location" ("thing_id", "location_id")
+                    VALUES ($1, $2)
+                    ON CONFLICT ("thing_id", "location_id") DO NOTHING;
                 """,
                 thing_id,
                 location_id,
             )
-            if check is None:
-                await connection.execute(
-                    """
-                        INSERT INTO sensorthings."Thing_Location" ("thing_id", "location_id")
-                        VALUES ($1, $2)
-                        ON CONFLICT ("thing_id", "location_id") DO NOTHING;
-                    """,
-                    thing_id,
-                    location_id,
-                )
-            if payload.get("commit_id"):
-                historical_location_id = await connection.fetchval(
-                    """
-                        INSERT INTO sensorthings."HistoricalLocation" ("thing_id", "commit_id")
-                        VALUES ($1, $2)
-                        RETURNING id;
-                    """,
-                    thing_id,
-                    payload.get("commit_id"),
-                )
-            else:
-                historical_location_id = await connection.fetchval(
-                    """
-                        INSERT INTO sensorthings."HistoricalLocation" ("thing_id")
-                        VALUES ($1)
-                        RETURNING id;
-                """,
-                    thing_id,
-                )
+            historical_location_id = await _insert_historical_location(
+                connection, thing_id, payload.get("commit_id")
+            )
             await connection.execute(
                 """
                     INSERT INTO sensorthings."Location_HistoricalLocation" ("location_id", "historicallocation_id")
@@ -206,26 +225,19 @@ async def update_location_entity(
 
 async def update_thing_entity(connection, thing_id, payload):
     if "Locations" in payload:
-        if isinstance(payload["Locations"], dict):
-            payload["Locations"] = [payload["Locations"]]
-        for location in payload["Locations"]:
-            if not isinstance(location, dict) or list(location.keys()) != [
-                "@iot.id"
-            ]:
-                raise ValueError(
-                    "Invalid format: Each location should be a dictionary with a single key '@iot.id'."
-                )
-            location_id = location["@iot.id"]
-            check = await connection.fetchval(
-                """
-                    UPDATE sensorthings."Thing_Location"
-                    SET location_id = $1
-                    WHERE thing_id = $2;
-                """,
-                location_id,
-                thing_id,
+        location_ids = _extract_relation_ids(payload["Locations"], "location")
+        await connection.execute(
+            """
+                DELETE FROM sensorthings."Thing_Location"
+                WHERE thing_id = $1;
+            """,
+            thing_id,
+        )
+        if location_ids:
+            historical_location_id = await _insert_historical_location(
+                connection, thing_id, payload.get("commit_id")
             )
-            if check is None:
+            for location_id in location_ids:
                 await connection.execute(
                     """
                         INSERT INTO sensorthings."Thing_Location" ("thing_id", "location_id")
@@ -235,34 +247,15 @@ async def update_thing_entity(connection, thing_id, payload):
                     thing_id,
                     location_id,
                 )
-            if payload.get("commit_id"):
-                historical_location_id = await connection.fetchval(
+                await connection.execute(
                     """
-                        INSERT INTO sensorthings."HistoricalLocation" ("thing_id", "commit_id")
+                        INSERT INTO sensorthings."Location_HistoricalLocation" ("location_id", "historicallocation_id")
                         VALUES ($1, $2)
-                        RETURNING id;
+                        ON CONFLICT ("location_id", "historicallocation_id") DO NOTHING;
                     """,
-                    thing_id,
-                    payload.get("commit_id"),
+                    location_id,
+                    historical_location_id,
                 )
-            else:
-                historical_location_id = await connection.fetchval(
-                    """
-                        INSERT INTO sensorthings."HistoricalLocation" ("thing_id")
-                        VALUES ($1)
-                        RETURNING id;
-                    """,
-                    thing_id,
-                )
-            await connection.execute(
-                """
-                    INSERT INTO sensorthings."Location_HistoricalLocation" ("location_id", "historicallocation_id")
-                    VALUES ($1, $2)
-                    ON CONFLICT ("location_id", "historicallocation_id") DO NOTHING;
-                """,
-                location_id,
-                historical_location_id,
-            )
         payload.pop("Locations")
 
     await handle_nested_entities(
@@ -282,35 +275,24 @@ async def update_historical_location_entity(
     connection, historical_location_id, payload
 ):
     if "Locations" in payload:
-        if isinstance(payload["Locations"], dict):
-            payload["Locations"] = [payload["Locations"]]
-        for location in payload["Locations"]:
-            if not isinstance(location, dict) or list(location.keys()) != [
-                "@iot.id"
-            ]:
-                raise ValueError(
-                    "Invalid format: Each location should be a dictionary with a single key '@iot.id'."
-                )
-            location_id = location["@iot.id"]
-            check = await connection.fetchval(
+        location_ids = _extract_relation_ids(payload["Locations"], "location")
+        await connection.execute(
+            """
+                DELETE FROM sensorthings."Location_HistoricalLocation"
+                WHERE historicallocation_id = $1;
+            """,
+            historical_location_id,
+        )
+        for location_id in location_ids:
+            await connection.execute(
                 """
-                    UPDATE sensorthings."Location_HistoricalLocation"
-                    SET location_id = $1
-                    WHERE historicallocation_id = $2;
+                    INSERT INTO sensorthings."Location_HistoricalLocation" ("historicallocation_id", "location_id")
+                    VALUES ($1, $2)
+                    ON CONFLICT ("historicallocation_id", "location_id") DO NOTHING;
                 """,
-                location_id,
                 historical_location_id,
+                location_id,
             )
-            if check is None:
-                await connection.execute(
-                    """
-                        INSERT INTO sensorthings."Location_HistoricalLocation" ("historicallocation_id", "location_id")
-                        VALUES ($1, $2)
-                        ON CONFLICT ("historicallocation_id", "location_id") DO NOTHING;
-                    """,
-                    historical_location_id,
-                    location_id,
-                )
         payload.pop("Locations")
 
     handle_datetime_fields(payload)
