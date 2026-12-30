@@ -34,6 +34,24 @@ services:
     networks:
       - istsos4-network
 
+  database-migrate:
+    build:
+      context: ./database
+      dockerfile: Dockerfile
+    command: ["/usr/local/bin/istsos4-migrate"]
+    restart: "no"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGHOST: database
+      PGPORT: 5432
+    depends_on:
+      database:
+        condition: service_healthy
+    networks:
+      - istsos4-network
+
   api:
     build:
       context: ./api
@@ -43,6 +61,8 @@ services:
     depends_on:
       database:
         condition: service_healthy
+      database-migrate:
+        condition: service_completed_successfully
     environment:
       HOSTNAME: ${HOSTNAME}
       SUBPATH: ${SUBPATH}

@@ -1,18 +1,22 @@
 # Aggregation schema
 
-`istsos_aggregation.sql` creates the `aggregation` schema used by the aggregation
-service (`aggregation/service/`). The database image loads it automatically as
-`15_init_aggregation.sql`, after `istsos_schema.sql`, `istsos_auth.sql` and
-`istsos_schema_versioning.sql` (`database/Dockerfile`).
+[`migrations/001_aggregation.sql`](migrations/001_aggregation.sql) creates the
+`aggregation` schema used by the aggregation service (`aggregation/service/`).
+On a fresh database the init process applies it after `istsos_schema.sql`,
+`istsos_auth.sql` and `istsos_schema_versioning.sql`. On an existing volume,
+Docker Compose runs the one-shot `database-migrate` service before starting the
+API.
 
-On an existing database it can be installed by hand, once, as superuser; the
-`aggregation` schema must not exist yet:
+To run migrations manually against an existing database:
 
 ```bash
-docker exec -i istsos4-database psql -U postgres -d istsos < database/istsos_aggregation.sql
+docker compose run --rm --no-deps database-migrate
 ```
 
-The script runs in one transaction: on any error nothing is created.
+The runner records successful migrations in
+`public.istsos_schema_migrations`, applies each file once in numeric order, and
+runs each migration in a transaction. It refuses to modify a partially-created
+aggregation schema.
 
 The script contains:
 

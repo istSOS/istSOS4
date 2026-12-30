@@ -1,6 +1,6 @@
 services:
   database:
-    image: ghcr.io/istsos/istsos4/database:1.17
+    image: ghcr.io/istsos/istsos4/database:1.18
     restart: always
     container_name: istsos4-database
     mem_limit: ${POSTGRES_MEM_LIMIT:-0}
@@ -32,6 +32,22 @@ services:
     networks:
       - istsos4-network
 
+  database-migrate:
+    image: ghcr.io/istsos/istsos4/database:1.18
+    command: ["/usr/local/bin/istsos4-migrate"]
+    restart: "no"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      PGHOST: database
+      PGPORT: 5432
+    depends_on:
+      database:
+        condition: service_healthy
+    networks:
+      - istsos4-network
+
   api:
     image: ghcr.io/istsos/istsos4/api:1.40
     restart: always
@@ -39,6 +55,8 @@ services:
     depends_on:
       database:
         condition: service_healthy
+      database-migrate:
+        condition: service_completed_successfully
     environment:
       HOSTNAME: ${HOSTNAME}
       SUBPATH: ${SUBPATH}
