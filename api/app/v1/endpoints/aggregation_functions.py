@@ -16,7 +16,7 @@
 
 A configuration tells the aggregation service how to aggregate one Datastream
 (table aggregation.datastream_configuration, created by
-database/istsos_aggregation.sql). The endpoints only store the
+database/migrations/001_aggregation.sql). The endpoints only store the
 configuration; the service runs separately and reads it at every cycle.
 
 Configurations are created and deleted, not edited: to change one, delete it
@@ -43,7 +43,7 @@ from fastapi import Depends, Header
 from fastapi.encoders import jsonable_encoder
 
 TABLE = "aggregation.datastream_configuration"
-SCHEMA_FILE = "database/istsos_aggregation.sql"
+MIGRATION_COMMAND = "docker compose run --rm --no-deps database-migrate"
 MAX_ID = 9223372036854775807
 MAX_INT = 2147483647
 MAX_CONSTRAINTS = 29
@@ -367,7 +367,8 @@ async def ensure_configuration_available(connection):
         "SELECT to_regclass($1) IS NOT NULL;", TABLE
     ):
         raise ServiceUnavailable(
-            f"Aggregation configuration storage is not installed. Apply {SCHEMA_FILE}."
+            "Aggregation configuration storage is not installed. "
+            f"Run {MIGRATION_COMMAND}."
         )
 
 

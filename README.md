@@ -32,6 +32,19 @@ To switch off the services:
 docker compose -f dev_docker-compose.yml down
 ```
 
+## Upgrade an existing deployment
+
+Pull the updated database image and start the stack as usual:
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+The `database-migrate` service applies pending migrations before the API starts.
+It preserves the existing database volume and records each applied migration in
+`public.istsos_schema_migrations`. Back up the database before upgrading.
+
 To remove all images and volumes:
 
 ```sh

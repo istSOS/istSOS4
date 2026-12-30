@@ -14,7 +14,7 @@ at minute 3, 10:03, 10:13, ...).
   managed through the `/Aggregations` API.
 - **Results** read through `GET /Datastreams(id)/Aggregates`.
 
-The schema is created by `database/istsos_aggregation.sql`, described in
+The schema is created by `database/migrations/001_aggregation.sql`, described in
 `database/README_AGGREGATION.md`.
 
 ## Changes since the previous cycle

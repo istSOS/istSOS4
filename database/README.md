@@ -19,12 +19,21 @@ settings, and DELETE removes only the configuration. See the
 [aggregation schema](README_AGGREGATION.md#table-datastream_configuration)
 for the fields.
 
-New database images install the aggregation schema automatically: `database/Dockerfile`
-loads `istsos_aggregation.sql` (tables, constraints and watermark are described in
-[README_AGGREGATION.md](README_AGGREGATION.md)).
-Existing databases are not migrated: rebuild them from the image. All six intervals are
-predefined. The configuration table is
-available with or without versioning and with duplicate names allowed.
+Database images run versioned migrations after the core schema is initialized.
+The `public.istsos_schema_migrations` table records each successful migration.
+When using Docker Compose, the one-shot `database-migrate` service runs after the
+database is healthy and before the API starts. This also upgrades existing
+database volumes without rebuilding them or dropping stored data. Migration
+files are applied in numeric order and only once.
+
+The aggregation schema is installed by migration
+[`001_aggregation.sql`](migrations/001_aggregation.sql); its tables, constraints
+and watermark are described in [README_AGGREGATION.md](README_AGGREGATION.md).
+Existing databases that already have the complete aggregation schema are
+recognized and recorded as migrated. A partial aggregation schema is rejected
+so it can be inspected and repaired without an automatic destructive change.
+All six intervals are predefined. The configuration table is available with or
+without versioning and with duplicate names allowed.
 
 The table `aggregation.datastream_configuration` has a unique, non-null
 `datastream_id` foreign key to `sensorthings."Datastream"`, with
@@ -69,7 +78,7 @@ It is a normal table, managed by the Python service and exposed read-only via
 new configuration. Configuration deletion cascades to
 its state. See the [aggregation schema](README_AGGREGATION.md#table-processing_state).
 
-`istsos_aggregation.sql` also installs a privileged, read-only safe system-time
-watermark function for late-commit handling. The service performs pandas calculations, transactional bucket/cursor
-updates and versioned historical change detection; see the
-[worker guide](../aggregation/README.md).
+`migrations/001_aggregation.sql` also installs a privileged, read-only safe
+system-time watermark function for late-commit handling. The service performs
+pandas calculations, transactional bucket/cursor updates and versioned
+historical change detection; see the [worker guide](../aggregation/README.md).

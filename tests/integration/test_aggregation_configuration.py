@@ -5,7 +5,7 @@ Runs on disposable databases only.
 Set AGGREGATION_TEST_DSN to a disposable PostgreSQL/PostGIS server whose login
 can create and drop databases and roles. No existing database is modified:
 each mode gets a uniquely named database loaded from the istSOS4 schema files
-and database/istsos_aggregation.sql, dropped at the end.
+and database/migrations/001_aggregation.sql, dropped at the end.
 
 Datastreams seeded for every test:
     1, 2  samplingFrequency PT10M, no constraints
@@ -107,7 +107,7 @@ def store(request):
             for path in (
                 ROOT / "database/istsos_auth.sql",
                 ROOT / "database/istsos_schema_versioning.sql",
-                ROOT / "database/istsos_aggregation.sql",
+                ROOT / "database/migrations/001_aggregation.sql",
             ):
                 await connection.execute(path.read_text())
             if versioned:
@@ -447,7 +447,7 @@ def test_missing_schema_returns_an_actionable_503(client, store):
     try:
         response = client.get("/Aggregations")
         assert response.status_code == 503, response.text
-        assert "database/istsos_aggregation.sql" in response.text
+        assert "database-migrate" in response.text
     finally:
         run(
             store,

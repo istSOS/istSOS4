@@ -13,16 +13,10 @@
 -- limitations under the License.
 
 -- =============================================================================
--- istSOS4 aggregation service: database schema
---
--- Installed by the database image as 15_init_aggregation.sql, after
--- istsos_schema.sql, istsos_auth.sql and istsos_schema_versioning.sql.
--- To install it by hand on an existing instance, run it once as superuser;
--- the aggregation schema must not exist yet.
--- The whole script runs in one transaction: on any error nothing is created.
+-- Migration 001: install the aggregation schema.
+-- Applied transactionally by the database migration runner after the core
+-- SensorThings schema, authentication roles, and optional versioning schema.
 -- =============================================================================
-
-BEGIN;
 
 CREATE SCHEMA aggregation AUTHORIZATION "administrator";
 
@@ -228,5 +222,3 @@ BEGIN
     END LOOP;
 END
 $grants$;
-
-COMMIT;
