@@ -459,7 +459,11 @@ def cycle_steps(
             if test_only:
                 store.rollback()
             else:
-                if datastream_report.initial:
+                # Retry an empty event first run until its domain is evaluable.
+                if datastream_report.initial and (
+                    config.mode != "event"
+                    or any(datastream_report.planned.values())
+                ):
                     store.mark_initialized(
                         [config.datastream_id]
                     )  # same transaction as its results

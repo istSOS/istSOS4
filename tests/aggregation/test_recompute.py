@@ -164,6 +164,26 @@ def test_event_series_recompute_up_to_the_reference():
     )
 
 
+def test_recompute_restores_event_bucket_skipped_before_initialization_fix():
+    source = sampled_source()
+    source.info[30] = DatastreamInfo(30, None, 0)
+    source.add(30, Observation(at(10, 15), 0.2), at(10, 16))
+    event = replace(
+        config(30, mode="event", reference_datastream_id=20),
+        initialized=True,
+    )
+    store = RecomputeStore([event], now=at(12, 5), watermark=at(12, 5))
+
+    reports = recompute(store, source, [30])
+
+    assert reports[0].error is None and reports[0].skipped is None
+    assert store.rows[(30, "PT10M", at(10, 10))].sum_value == pytest.approx(
+        0.2
+    )
+    assert store.rows[(30, "PT1H", at(10))].sum_value == pytest.approx(0.2)
+    assert store.committed_watermark == at(12, 5)
+
+
 def test_bounds_in_the_offset_of_the_configuration():
     assert bound_instant(date(2025, 1, 1), 60) == datetime(
         2025, 1, 1, tzinfo=CET
