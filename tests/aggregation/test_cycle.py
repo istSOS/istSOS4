@@ -387,6 +387,46 @@ def test_restricted_cycle_needs_test_only():
     assert report.datastreams == []
 
 
+@pytest.mark.parametrize("versioning", [True, False])
+@pytest.mark.parametrize(
+    "initial_state", ["no_reference", "early_reference", "no_events"]
+)
+def test_event_initialization_waits_until_first_bucket_can_be_evaluated(
+    versioning, initial_state
+):
+    source = sampled_source()
+    source.info[17] = DatastreamInfo(17, None, 0)
+    if initial_state != "no_events":
+        source.add(17, Observation(at(10, 15), 0.2), at(10, 16))
+    if initial_state != "no_reference":
+        source.add(15, Observation(at(10), 1.0), at(10))
+    store = FakeStore(
+        [config(20), config(17, mode="event", reference_datastream_id=15)],
+        now=at(11),
+    )
+    changes = ChangeDetection(versioning=versioning)
+
+    first = run_cycle(store, source, changes=changes)
+    assert first.ok and first.watermark_saved
+    assert store.configs[20].initialized
+    assert not store.configs[17].initialized
+    assert store.count(17, "PT10M") == 0
+
+    if initial_state == "no_events":
+        source.add(17, Observation(at(10, 15), 0.2), at(11, 5))
+    source.add(15, Observation(at(12), 1.0), at(12))
+    store.now = at(12, 5)
+    second = run_cycle(store, source, changes=changes)
+
+    assert second.ok and second.watermark_saved
+    assert store.configs[17].initialized
+    assert store.rows[(17, "PT10M", at(10, 10))].sum_value == pytest.approx(
+        0.2
+    )
+    assert store.rows[(17, "PT1H", at(10))].sum_value == pytest.approx(0.2)
+    assert store.rows[(17, "PT10M", at(10, 20))].sum_value == 0
+
+
 def test_event_series_fills_zeros_up_to_the_reference():
     source = FakeSource()
     source.info[17] = DatastreamInfo(17, timedelta(minutes=1), 1)

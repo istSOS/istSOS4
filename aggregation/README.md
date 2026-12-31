@@ -90,7 +90,9 @@ API or the database, so most of the logic is tested without either.
      `calculate_bucket`;
    - **writes** the results with an upsert in batches of 2000 rows
      (`WRITE_BATCH`) and, after a first run, marks the Datastream `initialized`
-     in the same transaction; then commits.
+     in the same transaction; then commits. An event series remains uninitialized
+     until its first run can plan buckets, so a missing or early reference
+     observation does not skip the first event when the reference catches up.
    An error stops only that Datastream; the others go on.
 5. **End.** Only if every Datastream succeeded the new watermark is saved.
    Otherwise it stays where it was and the next cycle covers the same changes
@@ -98,6 +100,11 @@ API or the database, so most of the logic is tested without either.
    that cycle continues from the previous watermark instead of repeating its
    first run (only without any saved watermark, on the very first cycle, every
    Datastream repeats it).
+
+For an event series already affected by a missing initial bucket, run
+`python -m service.recompute --datastream-id <id>` after the reference has
+advanced. The recomputation restores eligible buckets without resetting the
+watermark.
 
 ### Planning rules (`planning.py`)
 
