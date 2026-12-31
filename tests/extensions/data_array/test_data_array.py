@@ -215,6 +215,34 @@ def test_data_array_read_orderby(client, seed):
     assert len(asc) == 2  # both seed DS1 Observations present
 
 
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_data_array_orderby_collection_path(client, seed, direction):
+    """req/data-array/data-array -- on /Observations, $orderby picks which rows
+    are on the page and sorts them inside each Datastream group."""
+    ds1, ds2 = format_id(seed.ds1.id), format_id(seed.ds2.id)
+    params = {
+        "$resultFormat": "dataArray",
+        "$filter": f"Datastream/id eq {ds1} or Datastream/id eq {ds2}",
+        "$orderby": f"phenomenonTime {direction}",
+    }
+
+    r = client.get("Observations", params=params)
+    assert r.status_code == 200, r.text
+    groups = r.json()["value"]
+    assert len(groups) == 2
+    for group in groups:
+        times = column(group, "phenomenonTime")
+        assert len(times) == 2
+        assert times == sorted(times, reverse=direction == "desc")
+
+    # DS1 has the two oldest Observations and DS2 the two newest.
+    r = client.get("Observations", params={**params, "$top": 1})
+    assert r.status_code == 200, r.text
+    ids = {i for g in r.json()["value"] for i in column(g, "id")}
+    first = seed.ds1 if direction == "asc" else seed.ds2
+    assert ids and ids <= set(first.observation_ids)
+
+
 # ===========================================================================
 # 5. READ (collection path) -- /Observations groups per Datastream
 #    req/data-array/data-array
