@@ -40,7 +40,7 @@ from sqlalchemy import (
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.dialects.postgresql.base import TIMESTAMP
 from sqlalchemy.dialects.postgresql.json import JSONB
 from sqlalchemy.dialects.postgresql.ranges import TSTZRANGE
@@ -801,7 +801,7 @@ class NodeVisitor(Visitor):
 
             main_query = select(*select_args)
 
-            if result_format == "DataArray":
+            if result_format == "DataArray" and not node.orderby:
                 main_query = main_query.order_by(
                     "datastream_id", getattr(main_entity, "id")
                 )
@@ -950,6 +950,11 @@ class NodeVisitor(Visitor):
 
         if result_format == "DataArray":
             if not node.expand:
+                # Grouping does not keep the order of the rows, so number
+                # them first and sort by that number inside each group.
+                main_query = select(
+                    main_query, func.row_number().over().label("row_order")
+                ).subquery()
                 main_query = (
                     select(
                         func.concat(
@@ -963,7 +968,12 @@ class NodeVisitor(Visitor):
                         cast(components, ARRAY(String)).label("components"),
                         func.count().label("dataArray@iot.count"),
                         func.json_agg(
-                            func.json_build_array(*main_query.columns[:-2])
+                            aggregate_order_by(
+                                func.json_build_array(
+                                    *main_query.columns[:-3]
+                                ),
+                                main_query.c.row_order,
+                            )
                         ).label("dataArray"),
                     )
                     .select_from(main_query)
