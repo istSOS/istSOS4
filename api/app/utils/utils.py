@@ -101,7 +101,7 @@ def extract_iot_id(data):
 
     iot_id = data["@iot.id"]
 
-    if not isinstance(iot_id, int):
+    if isinstance(iot_id, bool) or not isinstance(iot_id, int):
         raise ValueError(
             f"Expected int for '@iot.id', got {type(iot_id).__name__}"
         )
@@ -427,7 +427,9 @@ def check_iot_id_in_payload(payload, entity):
         raise ValueError(
             "Invalid payload format: When providing '@iot.id', no other properties should be included."
         )
-    if not isinstance(payload["@iot.id"], int):
+    if isinstance(payload["@iot.id"], bool) or not isinstance(
+        payload["@iot.id"], int
+    ):
         raise ValueError(
             f"Expected `{entity} (@iot.id)` to be an `int`, got {type(payload['@iot.id']).__name__}"
         )
