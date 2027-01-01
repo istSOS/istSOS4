@@ -18,6 +18,10 @@ At minimum set `SECRET_KEY` (required for authentication) and the Postgres/admin
 passwords before running the stack.  All other variables default to sensible
 development values.
 
+API request bodies are limited to 50 MiB by default. Set
+`MAX_REQUEST_BODY_BYTES` in `.env` to change the limit; requests that exceed it
+receive `413 Payload Too Large`.
+
 ## Start DEV environment
 
 To start the Docker services, run:

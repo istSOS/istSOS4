@@ -17,8 +17,15 @@ import logging
 from contextlib import asynccontextmanager
 
 import asyncpg
-from app import HOSTNAME, POSTGRES_PORT_WRITE, SUBPATH, VERSION
+from app import (
+    HOSTNAME,
+    MAX_REQUEST_BODY_BYTES,
+    POSTGRES_PORT_WRITE,
+    SUBPATH,
+    VERSION,
+)
 from app.db.asyncpg_db import get_pool, get_pool_w
+from app.request_body_limit import RequestBodyLimitMiddleware
 from app.settings import serverSettings, tables
 from app.v1 import api
 from fastapi import FastAPI
@@ -70,6 +77,10 @@ app = FastAPI(
             "name": "Read root",
         }
     ],
+)
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_request_body_bytes=MAX_REQUEST_BODY_BYTES,
 )
 
 
