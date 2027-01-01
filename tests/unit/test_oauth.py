@@ -1,6 +1,7 @@
 """Unit tests for JWT helpers, auth connections, and user authentication."""
 
 import asyncio
+import base64
 from datetime import datetime, timedelta, timezone
 
 import asyncpg
@@ -85,12 +86,33 @@ def test_create_refresh_token_keeps_only_sub_and_role(monkeypatch):
 
 
 def test_decode_token_rejects_tampered_and_expired_tokens(monkeypatch):
-    """decode_token must raise InvalidTokenError for invalid or expired JWTs."""
+    """decode_token must raise InvalidTokenError for bad, tampered, or expired JWTs."""
     monkeypatch.setattr(oauth, "SECRET_KEY", TEST_SECRET)
     monkeypatch.setattr(oauth, "ALGORITHM", "HS256")
 
     with pytest.raises(InvalidTokenError):
         oauth.decode_token("not.a.valid.jwt")
+
+    wrong_secret_token = jwt.encode(
+        {
+            "sub": "alice",
+            "exp": datetime.now(timezone.utc) + timedelta(minutes=5),
+        },
+        "wrong-secret-key-with-at-least-32-bytes",
+        algorithm="HS256",
+    )
+    with pytest.raises(InvalidTokenError):
+        oauth.decode_token(wrong_secret_token)
+
+    valid_token, _ = oauth.create_access_token({"sub": "alice", "role": "viewer"})
+    header, _, signature = valid_token.split(".")
+    tampered_payload = (
+        base64.urlsafe_b64encode(b'{"sub":"admin","role":"editor"}')
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    with pytest.raises(InvalidTokenError):
+        oauth.decode_token(f"{header}.{tampered_payload}.{signature}")
 
     expired = jwt.encode(
         {
@@ -265,9 +287,13 @@ def test_authenticate_user_success_bad_password_and_missing_user(monkeypatch):
     monkeypatch.setattr(oauth, "get_pool", fake_pool_no_user)
     assert asyncio.run(oauth.authenticate_user("alice", "pw")) is None
 
+    async def fake_pool_should_not_be_called():
+        pytest.fail("get_pool should not be called when password is invalid")
+
     async def fake_bad_pw(**kwargs):
         del kwargs
         raise asyncpg.InvalidPasswordError("bad pw")
 
+    monkeypatch.setattr(oauth, "get_pool", fake_pool_should_not_be_called)
     monkeypatch.setattr(oauth.asyncpg, "connect", fake_bad_pw)
     assert asyncio.run(oauth.authenticate_user("alice", "wrong")) is None
